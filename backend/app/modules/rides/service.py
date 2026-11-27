@@ -1,0 +1,2 @@
+﻿"rides.service - placeholder"
+

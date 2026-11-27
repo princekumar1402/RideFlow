@@ -1,0 +1,2 @@
+﻿"rides module unit tests"
+

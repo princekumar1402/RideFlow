@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=74", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "rideflow-backend"
+version = "0.1.0"
+description = "RideFlow — Ride-hailing and driver-dispatch backend API"
+requires-python = ">=3.12"
+readme = "README.md"
+license = { text = "MIT" }
+
+[tool.pytest.ini_options]
+# Root for test discovery
+testpaths = ["tests"]
+# Show short traceback, verbose output
+addopts = "-v --tb=short"
+# Treat warnings as errors to keep test suite clean
+filterwarnings = [
+    "error",
+    # Allow DeprecationWarning from third-party packages
+    "ignore::DeprecationWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+ignore_missing_imports = true
