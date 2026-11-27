@@ -1,0 +1,108 @@
+# =============================================================================
+# RideFlow — Docker Compose Infrastructure
+# =============================================================================
+# Services:
+#   - postgres  : PostgreSQL 16 + PostGIS 3  (host 5436 → container 5432)
+#   - redis     : Redis 7                    (host 6380 → container 6379)
+#
+# Usage:
+#   docker compose up -d          # start all services in background
+#   docker compose down           # stop (data persists in volumes)
+#   docker compose down -v        # ⚠ DESTRUCTIVE: stop + delete volumes
+#   docker compose logs -f        # follow logs for all services
+#   docker compose ps             # container status and health
+#
+# Configuration:
+#   Copy .env.example → .env and fill in real values.
+#   The .env file is gitignored and never committed.
+# =============================================================================
+
+name: rideflow
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16 + PostGIS 3
+  # PostGIS adds spatial/geometry column types, geographic indexing (GIST),
+  # and functions like ST_Distance, ST_Within, ST_DWithin — essential for
+  # driver location tracking, geofencing, and route queries in RideFlow.
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgis/postgis:16-3.5
+    container_name: rideflow_postgres
+    restart: unless-stopped          # auto-restart on crash; stop manually with `down`
+    environment:
+      POSTGRES_DB:       ${POSTGRES_DB:-rideflow}
+      POSTGRES_USER:     ${POSTGRES_USER:-rideflow_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      # Ensure UTF-8 locale for consistent text handling
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      - "5436:5432"                  # host 5436 → container 5432
+                                     # avoids native PG on 5432, campusOS on 5433
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rideflow_user} -d ${POSTGRES_DB:-rideflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s             # give PostGIS image time to run initdb
+    networks:
+      - rideflow_net
+
+  # ---------------------------------------------------------------------------
+  # Redis 7
+  # Used in RideFlow for:
+  #   - Driver location cache (live lat/lng with TTL)
+  #   - Ride-matching coordination (pub/sub)
+  #   - Session tokens and rate limiting
+  #   - Background task queues (future: ARQ or Celery)
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: rideflow_redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - "--appendonly"
+      - "yes"
+      - "--appendfsync"
+      - "everysec"
+      - "--maxmemory"
+      - "256mb"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
+    ports:
+      - "6380:6379"                  # host 6380 → container 6379
+                                     # avoids campusOS redis on 6379
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - rideflow_net
+
+# =============================================================================
+# Named volumes — data persists across `docker compose down` restarts.
+# To fully reset: `docker compose down -v`  ⚠ deletes ALL data.
+# =============================================================================
+volumes:
+  postgres_data:
+    name: rideflow_postgres_data
+  redis_data:
+    name: rideflow_redis_data
+
+# =============================================================================
+# Internal bridge network — services talk to each other by service name.
+# The FastAPI backend will join this network when containerised (Milestone 6).
+# =============================================================================
+networks:
+  rideflow_net:
+    name: rideflow_net
+    driver: bridge
