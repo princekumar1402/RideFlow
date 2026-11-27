@@ -1,0 +1,54 @@
+# ============================================================
+# RideFlow — .gitattributes
+# Enforce LF line endings in the repository for all text files.
+# Git on Windows defaults to CRLF checkout; this overrides it
+# so the repo is always LF regardless of OS.
+# ============================================================
+
+# Default: treat all files as text and normalise to LF
+* text=auto eol=lf
+
+# --- Explicitly text files ---
+*.py        text eol=lf
+*.toml      text eol=lf
+*.cfg       text eol=lf
+*.ini       text eol=lf
+*.txt       text eol=lf
+*.md        text eol=lf
+*.rst       text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.json      text eol=lf
+*.env       text eol=lf
+*.sh        text eol=lf
+*.sql       text eol=lf
+*.html      text eol=lf
+*.css       text eol=lf
+*.js        text eol=lf
+*.ts        text eol=lf
+*.tsx       text eol=lf
+*.jsx       text eol=lf
+Makefile    text eol=lf
+Dockerfile  text eol=lf
+*.dockerignore text eol=lf
+.gitignore  text eol=lf
+.editorconfig text eol=lf
+
+# --- Binary files — never convert ---
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.svg   binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.eot   binary
+*.otf   binary
+*.pdf   binary
+*.zip   binary
+*.gz    binary
+*.tar   binary
+*.whl   binary
+*.pyc   binary
