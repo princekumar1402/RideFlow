@@ -14,12 +14,9 @@ pydantic-settings==2.7.0
 pytest==8.3.4
 httpx==0.28.1          # async-capable HTTP client used by TestClient
 anyio==4.7.0           # async support (asyncio backend only — Trio omitted to avoid Windows hang)
+pytest-asyncio==0.24.0 # async test support for database tests
 
-# --- (Future milestones will add:) ---
-# asyncpg          — async PostgreSQL driver
-# sqlalchemy       — ORM (async)
-# alembic          — database migrations
-# redis            — Redis client
-# python-jose      — JWT
-# passlib[bcrypt]  — password hashing
-# geoalchemy2      — PostGIS / geometry types
+# --- Database & Migrations (Milestone 3) ---
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0        # high-performance async PostgreSQL driver
+alembic==1.14.0        # database migrations

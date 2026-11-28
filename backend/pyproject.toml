@@ -15,6 +15,8 @@ license = { text = "MIT" }
 testpaths = ["tests"]
 # Show short traceback, verbose output
 addopts = "-v --tb=short"
+# Explicitly set fixture loop scope for pytest-asyncio
+asyncio_default_fixture_loop_scope = "function"
 # Treat warnings as errors to keep test suite clean
 filterwarnings = [
     "error",

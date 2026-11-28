@@ -2,17 +2,46 @@
 RideFlow Backend — Application Entry Point
 
 Usage (from backend/ directory, inside .venv):
-    uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+    uvicorn app.main:app --reload --host 0.0.0.0 --port 8001
 """
+
+from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI
 
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.database.session import close_db_connection
 from app.api.v1.router import api_router
+
+logger = logging.getLogger(__name__)
 
 # Configure structured logging before the app starts.
 configure_logging()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    FastAPI lifespan manager for application startup and shutdown tasks.
+    Ensures that database engine pools and background resources are
+    cleanly disposed when the application stops.
+    """
+    # Startup
+    logger.info(
+        "Starting %s v%s (env: %s, db: %s)",
+        settings.APP_TITLE,
+        settings.APP_VERSION,
+        settings.APP_ENV,
+        settings.masked_database_url,
+    )
+    yield
+    # Shutdown
+    logger.info("Shutting down %s...", settings.APP_TITLE)
+    await close_db_connection()
+    logger.info("Shutdown completed successfully.")
+
 
 app = FastAPI(
     title=settings.APP_TITLE,
@@ -24,6 +53,7 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
+    lifespan=lifespan,
 )
 
 # ---------------------------------------------------------------------------
