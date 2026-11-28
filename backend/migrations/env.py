@@ -12,6 +12,8 @@ from app.core.config import settings
 from app.database.base import Base
 # Ensure all models are imported so their metadata is registered with Base
 import app.database.models  # noqa: F401
+import app.modules.users.models  # noqa: F401
+import app.modules.auth.models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

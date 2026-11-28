@@ -20,3 +20,8 @@ pytest-asyncio==0.24.0 # async test support for database tests
 sqlalchemy[asyncio]==2.0.36
 asyncpg==0.30.0        # high-performance async PostgreSQL driver
 alembic==1.14.0        # database migrations
+
+# --- Authentication & Security (Milestone 4) ---
+pyjwt[crypto]==2.10.1  # JWT encoding/decoding with Cryptography support
+argon2-cffi==23.1.0    # Argon2id password hashing
+email-validator==2.2.0 # RFC-compliant email syntax validation

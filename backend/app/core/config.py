@@ -8,8 +8,16 @@ request handler.
 """
 
 from urllib.parse import urlparse
-from pydantic import computed_field
+from pydantic import computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_UNSAFE_SECRET_KEYS = frozenset(
+    {
+        "change-me-before-production",
+        "change-me-to-a-long-random-string-before-production",
+        "dev-secret-key-replace-before-production",
+    }
+)
 
 
 class Settings(BaseSettings):
@@ -22,8 +30,10 @@ class Settings(BaseSettings):
     # --- API ---
     API_V1_PREFIX: str = "/api/v1"
 
-    # --- Security (placeholders — values required in later milestones) ---
+    # --- Security & JWT (Milestone 4) ---
     SECRET_KEY: str = "change-me-before-production"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ISSUER: str = "rideflow"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
@@ -59,6 +69,23 @@ class Settings(BaseSettings):
             return self.DATABASE_URL
         except Exception:
             return "postgresql+asyncpg://***"
+
+    @model_validator(mode="after")
+    def validate_production_safety(self) -> "Settings":
+        """Prevent known placeholder secrets or debug mode from running in production/staging."""
+        if self.APP_ENV.lower() in {"production", "staging"}:
+            if self.SECRET_KEY in _UNSAFE_SECRET_KEYS or len(self.SECRET_KEY) < 32:
+                raise ValueError(
+                    "Unsafe SECRET_KEY configured for production/staging; "
+                    "must be a unique random secret of at least 32 characters."
+                )
+            if "change-me-strong-password" in self.DATABASE_URL:
+                raise ValueError(
+                    "Placeholder database password cannot be used in production/staging."
+                )
+            if self.APP_ENV.lower() == "production" and self.DEBUG:
+                raise ValueError("DEBUG must be False in production.")
+        return self
 
     # Look for .env in current directory or parent directory (repo root).
     model_config = SettingsConfigDict(
