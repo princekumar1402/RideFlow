@@ -78,3 +78,24 @@ class RefreshTokenRepository:
         )
         result = await self.session.execute(stmt)
         return result.rowcount or 0
+
+    async def revoke_all_for_user(
+        self,
+        user_id: uuid.UUID,
+        *,
+        revoked_at: datetime,
+    ) -> int:
+        """
+        Atomically revoke all active refresh tokens belonging to `user_id`.
+        Does not affect tokens belonging to any other user.
+        """
+        stmt = (
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == user_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+        result = await self.session.execute(stmt)
+        return result.rowcount or 0

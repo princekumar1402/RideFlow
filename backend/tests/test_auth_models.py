@@ -16,6 +16,8 @@ the RideFlow database and no tables or volumes are altered.
 from datetime import datetime, timedelta, timezone
 import uuid
 
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
@@ -333,12 +335,15 @@ class TestRefreshTokenDatabaseConstraints:
 class TestAuthMigrationIntegrity:
     @pytest.mark.asyncio
     async def test_alembic_revision_and_tables_exist(self):
-        """Alembic head matches Phase 2 migration and all expected tables exist."""
+        """Alembic DB revision matches repository head and all expected tables exist."""
+        script = ScriptDirectory.from_config(AlembicConfig("alembic.ini"))
+        expected_head = script.get_current_head()
+
         async with async_session_factory() as session:
             rev = (
                 await session.execute(text("SELECT version_num FROM alembic_version"))
             ).scalar_one()
-            assert rev == "3776dfac5f95"
+            assert rev == expected_head
 
             tables_result = await session.execute(
                 text(

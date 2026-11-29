@@ -1,2 +1,297 @@
-﻿"drivers.models - placeholder"
+"""
+RideFlow — Drivers Domain Models (Milestone 5, Phase 2)
 
+Defines:
+- DriverOnboardingStatus: incomplete -> submitted -> completed
+- DriverApprovalStatus: pending -> approved | rejected | suspended
+- DriverAvailabilityStatus: offline | online | on_trip
+- DriverProfile: Separate 1:1 driver profile entity linked to `users.id`.
+  Supports progressive draft creation before application submission.
+"""
+
+from datetime import date, datetime
+import enum
+import re
+from typing import TYPE_CHECKING
+import uuid
+
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    String,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
+
+from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+if TYPE_CHECKING:
+    from app.modules.users.models import User
+    from app.modules.vehicles.models import Vehicle
+
+
+class DriverOnboardingStatus(str, enum.Enum):
+    """Tracks progress through the driver onboarding workflow."""
+
+    INCOMPLETE = "incomplete"
+    SUBMITTED = "submitted"
+    COMPLETED = "completed"
+
+
+class DriverApprovalStatus(str, enum.Enum):
+    """Tracks trust-and-safety review state controlled by Admins."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    SUSPENDED = "suspended"
+
+
+class DriverAvailabilityStatus(str, enum.Enum):
+    """Tracks real-time operational dispatch availability."""
+
+    OFFLINE = "offline"
+    ONLINE = "online"
+    ON_TRIP = "on_trip"
+
+
+def normalize_license_number(value: str) -> str:
+    """Strip whitespace and uppercase license numbers consistently."""
+    return re.sub(r"\s+", "", value.strip().upper())
+
+
+class DriverProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """
+    Driver profile, onboarding, approval, and availability record (1:1 with `users`).
+
+    Draft fields are nullable in PostgreSQL so drivers can progressively save
+    incomplete drafts before calling `/submit`.
+    """
+
+    __tablename__ = "driver_profiles"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+        comment="Owning User ID (1:1; cascades on user deletion)",
+    )
+
+    # --- Identity & contact (nullable for progressive draft creation) ---
+    full_name: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        comment="Driver display/full name",
+    )
+    phone_number: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True,
+        comment="Unique E.164 driver contact phone number",
+    )
+
+    # --- Driver license information (nullable until completed) ---
+    license_number: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        comment="Normalized uppercase driver license number",
+    )
+    license_state: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="Optional issuing state or province",
+    )
+    license_country: Mapped[str | None] = mapped_column(
+        String(2),
+        nullable=True,
+        comment="ISO 3166-1 alpha-2 uppercase issuing country code",
+    )
+    license_expiry_date: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
+        comment="Driver license expiration date",
+    )
+
+    # --- Service area ---
+    city: Mapped[str | None] = mapped_column(
+        String(80),
+        nullable=True,
+        index=True,
+        comment="Primary operating city",
+    )
+    service_area: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        comment="Optional preferred operating zone within the city",
+    )
+
+    # --- Server-controlled lifecycle statuses ---
+    onboarding_status: Mapped[DriverOnboardingStatus] = mapped_column(
+        Enum(
+            DriverOnboardingStatus,
+            name="driver_onboarding_status",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+        ),
+        default=DriverOnboardingStatus.INCOMPLETE,
+        server_default=text("'incomplete'"),
+        nullable=False,
+        index=True,
+        comment="Onboarding workflow state",
+    )
+    approval_status: Mapped[DriverApprovalStatus] = mapped_column(
+        Enum(
+            DriverApprovalStatus,
+            name="driver_approval_status",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+        ),
+        default=DriverApprovalStatus.PENDING,
+        server_default=text("'pending'"),
+        nullable=False,
+        index=True,
+        comment="Admin trust-and-safety approval state",
+    )
+    availability_status: Mapped[DriverAvailabilityStatus] = mapped_column(
+        Enum(
+            DriverAvailabilityStatus,
+            name="driver_availability_status",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+        ),
+        default=DriverAvailabilityStatus.OFFLINE,
+        server_default=text("'offline'"),
+        nullable=False,
+        index=True,
+        comment="Operational dispatch availability state",
+    )
+
+    submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="UTC timestamp of the latest application submission",
+    )
+    rejection_reason: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+        comment="Admin-provided reason when approval_status is rejected",
+    )
+    suspension_reason: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+        comment="Admin-provided reason when approval_status is suspended",
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="UTC timestamp of the latest Admin review action",
+    )
+    reviewed_by_admin_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Admin user ID responsible for the latest review action",
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship(
+        "User",
+        back_populates="driver_profile",
+        foreign_keys=[user_id],
+    )
+    vehicles: Mapped[list["Vehicle"]] = relationship(
+        "Vehicle",
+        back_populates="driver_profile",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "full_name IS NULL OR char_length(btrim(full_name)) >= 2",
+            name="full_name_min_length",
+        ),
+        CheckConstraint(
+            "license_number IS NULL OR char_length(btrim(license_number)) >= 4",
+            name="license_number_min_length",
+        ),
+        CheckConstraint(
+            "license_country IS NULL OR license_country ~ '^[A-Z]{2}$'",
+            name="license_country_iso2",
+        ),
+        CheckConstraint(
+            "city IS NULL OR char_length(btrim(city)) >= 2",
+            name="city_min_length",
+        ),
+        # DB-level invariant: an ONLINE driver must be APPROVED and COMPLETED
+        CheckConstraint(
+            "availability_status <> 'online' OR "
+            "(approval_status = 'approved' AND onboarding_status = 'completed')",
+            name="online_requires_approved_and_completed",
+        ),
+        Index(
+            "uq_driver_profiles_phone_number",
+            phone_number,
+            unique=True,
+            postgresql_where=text("phone_number IS NOT NULL"),
+        ),
+        Index(
+            "uq_driver_profiles_license_identity",
+            text("upper(btrim(license_country))"),
+            text("COALESCE(upper(btrim(license_state)), '')"),
+            text("upper(btrim(license_number))"),
+            unique=True,
+            postgresql_where=text(
+                "license_country IS NOT NULL AND license_number IS NOT NULL"
+            ),
+        ),
+    )
+
+    @validates("full_name", "city", "service_area")
+    def _strip_optional_text(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+    @validates("phone_number")
+    def _strip_phone(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+    @validates("license_number")
+    def _normalize_license_number(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = normalize_license_number(value)
+        return cleaned if cleaned else None
+
+    @validates("license_country")
+    def _normalize_country(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        return cleaned if cleaned else None
+
+    @validates("license_state")
+    def _normalize_state(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        return cleaned if cleaned else None
+
+    def __repr__(self) -> str:
+        # Never expose phone_number or license_number in logs or repr
+        return (
+            f"<DriverProfile id={self.id} user_id={self.user_id} "
+            f"onboarding={self.onboarding_status.value} "
+            f"approval={self.approval_status.value} "
+            f"availability={self.availability_status.value}>"
+        )
