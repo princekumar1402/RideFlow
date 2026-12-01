@@ -25,6 +25,20 @@ class UserRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_by_id_for_update(self, user_id: uuid.UUID) -> User | None:
+        """
+        Fetch a user by primary key UUID with a PostgreSQL row-level lock
+        (`SELECT ... FOR UPDATE`), refreshing any cached identity-map attributes.
+        """
+        stmt = (
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def get_by_email(self, email: str) -> User | None:
         """
         Fetch a user by normalized email using the functional lowercase index.

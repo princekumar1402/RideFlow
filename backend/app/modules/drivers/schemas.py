@@ -4,6 +4,7 @@ RideFlow — Drivers Domain Schemas (Milestone 5, Phase 2)
 
 from datetime import date, datetime, timezone
 import re
+from typing import Any
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -15,6 +16,7 @@ from app.modules.drivers.models import (
     normalize_license_number,
 )
 from app.utils.validators import (
+    validate_coordinate,
     validate_name,
     validate_optional_e164_phone,
     validate_optional_notes,
@@ -255,3 +257,37 @@ class DriverAvailabilityRead(BaseModel):
     onboarding_status: DriverOnboardingStatus
     can_go_online: bool
     blockers: list[str]
+
+
+class DriverLocationUpdate(BaseModel):
+    """Driver-supplied current WGS84 coordinates (`PUT /api/v1/drivers/me/location`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    latitude: float
+    longitude: float
+
+    @field_validator("latitude", mode="before")
+    @classmethod
+    def check_latitude(cls, value: Any) -> float:
+        return validate_coordinate(
+            value, "latitude", min_val=-90.0, max_val=90.0
+        )
+
+    @field_validator("longitude", mode="before")
+    @classmethod
+    def check_longitude(cls, value: Any) -> float:
+        return validate_coordinate(
+            value, "longitude", min_val=-180.0, max_val=180.0
+        )
+
+
+class DriverLocationRead(BaseModel):
+    """Safe DriverLocation response excluding raw PostGIS geography binary columns."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    driver_profile_id: uuid.UUID
+    latitude: float
+    longitude: float
+    updated_at: datetime

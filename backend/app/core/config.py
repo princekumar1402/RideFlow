@@ -54,6 +54,16 @@ class Settings(BaseSettings):
     # --- Redis (populated in infrastructure milestone) ---
     REDIS_URL: str = "redis://:@localhost:6380/0"
 
+    # --- Ride Booking (Milestone 6) ---
+    RIDE_REQUEST_TTL_MINUTES: int = 15
+    RIDE_MIN_DISTANCE_METERS: float = 25.0
+    RIDE_MAX_DISTANCE_METERS: float = 200_000.0
+
+    # --- Driver Dispatch & Matching (Milestone 7) ---
+    DISPATCH_SEARCH_RADIUS_METERS: float = 5000.0
+    DISPATCH_LOCATION_MAX_AGE_MINUTES: int = 10
+    DISPATCH_MAX_CANDIDATES: int = 10
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def masked_database_url(self) -> str:

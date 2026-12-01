@@ -21,8 +21,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth.repository import RefreshTokenRepository
+from app.modules.dispatch.repository import DispatchRepository
 from app.modules.drivers.models import DriverAvailabilityStatus
 from app.modules.drivers.repository import DriverRepository
+from app.modules.rides.repository import RideRepository
 from app.modules.users.models import User, UserRole
 from app.modules.users.repository import PassengerProfileRepository, UserRepository
 from app.modules.users.schemas import (
@@ -67,6 +69,8 @@ class UserService:
         self.user_repo = UserRepository(session)
         self.profile_repo = PassengerProfileRepository(session)
         self.driver_repo = DriverRepository(session)
+        self.ride_repo = RideRepository(session)
+        self.dispatch_repo = DispatchRepository(session)
         self.token_repo = RefreshTokenRepository(session)
 
     @asynccontextmanager
@@ -208,18 +212,116 @@ class UserService:
 
         now = datetime.now(timezone.utc)
         async with self._transaction():
-            db_user = await self.user_repo.get_by_id(user.id)
-            if db_user is not None:
+            # Lock User row first (canonical order: User -> DriverProfile / RideRequest)
+            db_user = await self.user_repo.get_by_id_for_update(user.id)
+            if db_user is not None and db_user.is_active:
                 db_user.is_active = False
                 await self.token_repo.revoke_all_for_user(db_user.id, revoked_at=now)
                 if db_user.role == UserRole.DRIVER:
-                    driver_profile = await self.driver_repo.get_by_user_id_for_update(
+                    driver_meta = await self.driver_repo.get_by_user_id(db_user.id)
+                    if driver_meta is not None:
+                        from app.modules.trips.repository import TripRepository
+                        from app.modules.trips.service import (
+                            cancel_active_trip_for_cascade,
+                        )
+
+                        trip_repo = TripRepository(self.session)
+                        disp_meta = await self.dispatch_repo.get_active_for_driver(
+                            driver_meta.id
+                        )
+                        trip_meta = await trip_repo.get_active_for_driver(
+                            driver_meta.id
+                        )
+                        ride_id = (
+                            trip_meta.ride_request_id
+                            if trip_meta is not None
+                            else disp_meta.ride_request_id
+                            if disp_meta is not None
+                            else None
+                        )
+                        # Canonical lock order: RideRequest -> RideDispatch -> DriverProfile -> Trip
+                        ride = (
+                            await self.ride_repo.get_by_id_for_update(ride_id)
+                            if ride_id is not None
+                            else None
+                        )
+                        active_drv_disp = (
+                            await self.dispatch_repo.get_active_for_ride_request_for_update(
+                                ride_id
+                            )
+                            if ride_id is not None
+                            else None
+                        )
+                        driver_profile = await self.driver_repo.get_by_id_for_update(
+                            driver_meta.id
+                        )
+                        if driver_profile is not None:
+                            driver_profile.availability_status = (
+                                DriverAvailabilityStatus.OFFLINE
+                            )
+                        if (
+                            active_drv_disp is not None
+                            and active_drv_disp.driver_profile_id == driver_meta.id
+                        ):
+                            await self.dispatch_repo.mark_cancelled(
+                                active_drv_disp,
+                                cancelled_at=now,
+                                cancellation_reason="Driver account deactivated",
+                            )
+                        if trip_meta is not None:
+                            cancelled_trip = await cancel_active_trip_for_cascade(
+                                self.session,
+                                trip_id=trip_meta.id,
+                                cancelled_at=now,
+                                reason="Driver account deactivated",
+                                force_driver_offline=True,
+                            )
+                            if (
+                                cancelled_trip is not None
+                                and ride is not None
+                                and ride.status.value == "requested"
+                            ):
+                                await self.ride_repo.mark_cancelled(
+                                    ride,
+                                    cancelled_at=now,
+                                    cancellation_reason="Driver account deactivated",
+                                )
+                elif db_user.role == UserRole.PASSENGER:
+                    active_ride = await self.ride_repo.get_active_for_passenger_for_update(
                         db_user.id
                     )
-                    if driver_profile is not None:
-                        driver_profile.availability_status = (
-                            DriverAvailabilityStatus.OFFLINE
+                    if active_ride is not None:
+                        await self.ride_repo.mark_cancelled(
+                            active_ride,
+                            cancelled_at=now,
+                            cancellation_reason="Passenger account deactivated",
                         )
+                        active_disp = (
+                            await self.dispatch_repo.get_active_for_ride_request_for_update(
+                                active_ride.id
+                            )
+                        )
+                        if active_disp is not None:
+                            await self.dispatch_repo.mark_cancelled(
+                                active_disp,
+                                cancelled_at=now,
+                                cancellation_reason="Passenger account deactivated",
+                            )
+                        from app.modules.trips.repository import TripRepository
+                        from app.modules.trips.service import (
+                            cancel_active_trip_for_cascade,
+                        )
+
+                        active_pax_trip = await TripRepository(
+                            self.session
+                        ).get_by_ride_request_id(active_ride.id)
+                        if active_pax_trip is not None:
+                            await cancel_active_trip_for_cascade(
+                                self.session,
+                                trip_id=active_pax_trip.id,
+                                cancelled_at=now,
+                                reason="Passenger account deactivated",
+                            )
                 await self.session.flush()
 
         logger.info("User self-deactivated id=%s", user.id)

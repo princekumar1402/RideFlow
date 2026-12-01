@@ -16,10 +16,11 @@ httpx==0.28.1          # async-capable HTTP client used by TestClient
 anyio==4.7.0           # async support (asyncio backend only — Trio omitted to avoid Windows hang)
 pytest-asyncio==0.24.0 # async test support for database tests
 
-# --- Database & Migrations (Milestone 3) ---
+# --- Database & Migrations (Milestone 3 & Milestone 6 Spatial) ---
 sqlalchemy[asyncio]==2.0.36
 asyncpg==0.30.0        # high-performance async PostgreSQL driver
 alembic==1.14.0        # database migrations
+GeoAlchemy2==0.21.0    # PostGIS spatial types & GIST index support
 
 # --- Authentication & Security (Milestone 4) ---
 pyjwt[crypto]==2.10.1  # JWT encoding/decoding with Cryptography support

@@ -1,0 +1,267 @@
+"""
+RideFlow — Trips API Router (Milestone 8, Phase 1)
+
+Exposes foundational Trip initialization and retrieval endpoints:
+- POST /api/v1/trips/from-dispatch/{dispatch_id} : Initialize a Trip from a MATCHED dispatch
+- GET  /api/v1/trips/{trip_id}                    : Retrieve Trip by ID
+- GET  /api/v1/trips/rides/{ride_id}              : Retrieve Trip by RideRequest ID
+"""
+
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database.session import get_db_session
+from app.modules.auth.dependencies import get_current_user, require_driver
+from app.modules.trips.schemas import TripCancelRequest, TripRead
+from app.modules.trips.service import (
+    DispatchNotFoundForTripError,
+    InvalidDispatchForTripError,
+    InvalidRideStateForTripError,
+    InvalidTripStateTransitionError,
+    TripAlreadyExistsError,
+    TripError,
+    TripNotFoundError,
+    TripService,
+    UnauthorizedTripAccessError,
+)
+from app.modules.users.models import User
+
+router = APIRouter()
+
+
+def get_trip_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> TripService:
+    """Provide a TripService instance bound to the request's AsyncSession."""
+    return TripService(session)
+
+
+def _raise_trip_http_error(exc: TripError) -> None:
+    if isinstance(exc, UnauthorizedTripAccessError):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
+        ) from exc
+    if isinstance(exc, (TripNotFoundError, DispatchNotFoundForTripError)):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    if isinstance(
+        exc,
+        (
+            InvalidDispatchForTripError,
+            InvalidRideStateForTripError,
+            InvalidTripStateTransitionError,
+            TripAlreadyExistsError,
+        ),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
+    ) from exc
+
+
+@router.post(
+    "/from-dispatch/{dispatch_id}",
+    response_model=TripRead,
+    status_code=status.HTTP_200_OK,
+    summary="Initialize a Trip from a matched RideDispatch",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to initialize a trip for this dispatch"},
+        404: {"description": "Dispatch not found"},
+        409: {"description": "Dispatch/ride ineligible or conflicting trip exists"},
+    },
+)
+async def create_trip_from_dispatch(
+    dispatch_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead:
+    """
+    Initialize a Trip in `created` status from an eligible `matched` dispatch.
+    Idempotent if a Trip already exists for the same `dispatch_id`.
+    """
+    try:
+        return await trip_service.create_trip_from_dispatch(
+            current_user=current_user,
+            dispatch_id=dispatch_id,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/rides/{ride_id}",
+    response_model=TripRead,
+    summary="Retrieve a Trip by RideRequest ID",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to view this trip"},
+        404: {"description": "Trip not found for this ride request"},
+    },
+)
+async def get_trip_for_ride(
+    ride_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead:
+    """Retrieve the Trip associated with `ride_id`."""
+    try:
+        return await trip_service.get_trip_for_ride(
+            current_user=current_user,
+            ride_id=ride_id,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/{trip_id}",
+    response_model=TripRead,
+    summary="Retrieve a Trip by ID",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to view this trip"},
+        404: {"description": "Trip not found"},
+    },
+)
+async def get_trip(
+    trip_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead:
+    """Retrieve a Trip by `trip_id`."""
+    try:
+        return await trip_service.get_trip(
+            current_user=current_user,
+            trip_id=trip_id,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.post(
+    "/{trip_id}/accept",
+    response_model=TripRead,
+    status_code=status.HTTP_200_OK,
+    summary="Accept a CREATED Trip as the assigned driver",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active assigned driver"},
+        404: {"description": "Trip not found"},
+        409: {"description": "Trip not in CREATED state or invalid dispatch/ride/driver state"},
+    },
+)
+async def accept_trip(
+    trip_id: uuid.UUID,
+    current_driver: User = Depends(require_driver),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead:
+    """
+    Transition a `created` Trip to `accepted` as the assigned driver.
+    Repeated acceptance attempts return `409 Conflict`.
+    """
+    try:
+        return await trip_service.accept_trip(
+            current_user=current_driver,
+            trip_id=trip_id,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.post(
+    "/{trip_id}/start",
+    response_model=TripRead,
+    status_code=status.HTTP_200_OK,
+    summary="Start an ACCEPTED Trip as the assigned driver",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active assigned driver"},
+        404: {"description": "Trip not found"},
+        409: {"description": "Trip not in ACCEPTED state or invalid dispatch/ride/driver/vehicle state"},
+    },
+)
+async def start_trip(
+    trip_id: uuid.UUID,
+    current_driver: User = Depends(require_driver),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead:
+    """
+    Transition an `accepted` Trip to `in_progress` and transition the driver to `on_trip`.
+    Repeated start attempts return `409 Conflict`.
+    """
+    try:
+        return await trip_service.start_trip(
+            current_user=current_driver,
+            trip_id=trip_id,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.post(
+    "/{trip_id}/complete",
+    response_model=TripRead,
+    status_code=status.HTTP_200_OK,
+    summary="Complete an IN_PROGRESS Trip as the assigned driver",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active assigned driver"},
+        404: {"description": "Trip not found"},
+        409: {"description": "Trip not in IN_PROGRESS state or invalid driver state"},
+    },
+)
+async def complete_trip(
+    trip_id: uuid.UUID,
+    current_driver: User = Depends(require_driver),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead:
+    """
+    Transition an `in_progress` Trip to `completed`, restore the driver to `online`,
+    and release the matched dispatch reservation.
+    """
+    try:
+        return await trip_service.complete_trip(
+            current_user=current_driver,
+            trip_id=trip_id,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.post(
+    "/{trip_id}/cancel",
+    response_model=TripRead,
+    status_code=status.HTTP_200_OK,
+    summary="Cancel an active Trip",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to cancel this trip"},
+        404: {"description": "Trip not found"},
+        409: {"description": "Trip already completed or cancelled"},
+    },
+)
+async def cancel_trip(
+    trip_id: uuid.UUID,
+    payload: TripCancelRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead:
+    """
+    Cancel a `created`, `accepted`, or `in_progress` Trip as the owning passenger,
+    assigned driver, or Admin. Restores ON_TRIP driver availability to `online`
+    and cancels associated active RideRequest and RideDispatch records.
+    """
+    try:
+        return await trip_service.cancel_trip(
+            current_user=current_user,
+            trip_id=trip_id,
+            payload=payload,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)

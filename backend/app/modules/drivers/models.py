@@ -12,23 +12,27 @@ Defines:
 from datetime import date, datetime
 import enum
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import uuid
 
+from geoalchemy2 import Geography, WKBElement, WKTElement
 from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     String,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
-from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utc_now
+from app.modules.rides.models import make_wgs84_point
 
 if TYPE_CHECKING:
     from app.modules.users.models import User
@@ -210,6 +214,13 @@ class DriverProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    location: Mapped["DriverLocation | None"] = relationship(
+        "DriverLocation",
+        back_populates="driver_profile",
+        uselist=False,
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -294,4 +305,94 @@ class DriverProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             f"onboarding={self.onboarding_status.value} "
             f"approval={self.approval_status.value} "
             f"availability={self.availability_status.value}>"
+        )
+
+
+class DriverLocation(Base):
+    """
+    Current operational WGS84 location for a DriverProfile (1:1 with `driver_profiles`).
+
+    Scalar `latitude` / `longitude` columns remain the source of truth;
+    `location` (`GEOGRAPHY(POINT, 4326)`) is derived strictly in `(longitude, latitude)`
+    order and indexed with GIST for PostGIS `ST_DWithin` / `ST_Distance` dispatch queries.
+    """
+
+    __tablename__ = "driver_locations"
+
+    driver_profile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("driver_profiles.id", ondelete="CASCADE"),
+        primary_key=True,
+        nullable=False,
+        comment="Owning DriverProfile ID (1:1; cascades on profile deletion)",
+    )
+    latitude: Mapped[float] = mapped_column(
+        Float(precision=53),
+        nullable=False,
+        comment="WGS84 driver latitude (-90 to 90)",
+    )
+    longitude: Mapped[float] = mapped_column(
+        Float(precision=53),
+        nullable=False,
+        comment="WGS84 driver longitude (-180 to 180)",
+    )
+    location: Mapped[WKBElement | WKTElement] = mapped_column(
+        Geography(geometry_type="POINT", srid=4326, spatial_index=False),
+        nullable=False,
+        comment="PostGIS WGS84 geography point (longitude, latitude) with GIST index",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        server_default=func.now(),
+        onupdate=utc_now,
+        nullable=False,
+        comment="UTC timestamp of the latest driver location update",
+    )
+
+    # Relationships
+    driver_profile: Mapped["DriverProfile"] = relationship(
+        "DriverProfile",
+        back_populates="location",
+    )
+
+    def __init__(self, **kwargs: Any) -> None:
+        if (
+            "location" not in kwargs
+            and "longitude" in kwargs
+            and "latitude" in kwargs
+        ):
+            try:
+                kwargs["location"] = make_wgs84_point(
+                    kwargs["longitude"], kwargs["latitude"]
+                )
+            except ValueError:
+                pass
+        super().__init__(**kwargs)
+
+    __table_args__ = (
+        CheckConstraint(
+            "latitude >= -90.0 AND latitude <= 90.0",
+            name="latitude_range",
+        ),
+        CheckConstraint(
+            "longitude >= -180.0 AND longitude <= 180.0",
+            name="longitude_range",
+        ),
+        Index(
+            "ix_driver_locations_location",
+            location,
+            postgresql_using="gist",
+        ),
+        Index(
+            "ix_driver_locations_updated_at",
+            updated_at,
+        ),
+    )
+
+    def __repr__(self) -> str:
+        # Never expose exact coordinates in logs or repr
+        return (
+            f"<DriverLocation driver_profile_id={self.driver_profile_id} "
+            f"updated_at={self.updated_at}>"
         )

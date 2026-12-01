@@ -7,8 +7,12 @@ Usage (from backend/ directory, inside .venv):
 
 from contextlib import asynccontextmanager
 import logging
+import math
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.logging import configure_logging
@@ -55,6 +59,24 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+
+# ---------------------------------------------------------------------------
+# Custom RequestValidationError handler: sanitize non-finite floats (NaN/Inf)
+# so Starlette JSONResponse returns HTTP 422 rather than crashing with ValueError.
+# ---------------------------------------------------------------------------
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(
+    _request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    safe_errors = jsonable_encoder(
+        exc.errors(),
+        custom_encoder={float: lambda val: val if math.isfinite(val) else str(val)},
+    )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": safe_errors},
+    )
+
 
 # ---------------------------------------------------------------------------
 # Include versioned API router

@@ -4,13 +4,20 @@ RideFlow — Drivers Repository (Milestone 5, Phase 2)
 Persistence-only data access layer for `DriverProfile` entities.
 """
 
+from datetime import datetime
 from typing import Any
 import uuid
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.drivers.models import DriverProfile, normalize_license_number
+from app.modules.drivers.models import (
+    DriverLocation,
+    DriverProfile,
+    normalize_license_number,
+)
+from app.modules.rides.models import make_wgs84_point
 
 
 class DriverRepository:
@@ -25,6 +32,25 @@ class DriverRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_by_id(self, profile_id: uuid.UUID) -> DriverProfile | None:
+        """Fetch a DriverProfile by primary key ID."""
+        stmt = select(DriverProfile).where(DriverProfile.id == profile_id)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_by_id_for_update(
+        self, profile_id: uuid.UUID
+    ) -> DriverProfile | None:
+        """Fetch a DriverProfile by primary key ID with a PostgreSQL row-level lock."""
+        stmt = (
+            select(DriverProfile)
+            .where(DriverProfile.id == profile_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def get_by_user_id_for_update(
         self, user_id: uuid.UUID
     ) -> DriverProfile | None:
@@ -36,6 +62,7 @@ class DriverRepository:
             select(DriverProfile)
             .where(DriverProfile.user_id == user_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
@@ -115,3 +142,61 @@ class DriverRepository:
             setattr(profile, key, value)
         await self.session.flush()
         return profile
+
+
+class DriverLocationRepository:
+    """Data-access layer for DriverLocation persistence and atomic PostGIS UPSERT."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def get_by_driver_profile_id(
+        self, driver_profile_id: uuid.UUID
+    ) -> DriverLocation | None:
+        """Fetch a driver's stored location by `driver_profile_id`."""
+        stmt = (
+            select(DriverLocation)
+            .where(DriverLocation.driver_profile_id == driver_profile_id)
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def upsert(
+        self,
+        *,
+        driver_profile_id: uuid.UUID,
+        latitude: float,
+        longitude: float,
+        updated_at: datetime,
+    ) -> DriverLocation:
+        """
+        Atomically create or update the driver's single location row using PostgreSQL
+        `INSERT ... ON CONFLICT (driver_profile_id) DO UPDATE`, keeping WGS84 geography
+        strictly in `(longitude, latitude)` order.
+        """
+        point = make_wgs84_point(longitude, latitude)
+        stmt = (
+            pg_insert(DriverLocation)
+            .values(
+                driver_profile_id=driver_profile_id,
+                latitude=latitude,
+                longitude=longitude,
+                location=point,
+                updated_at=updated_at,
+            )
+            .on_conflict_do_update(
+                index_elements=[DriverLocation.driver_profile_id],
+                set_={
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "location": point,
+                    "updated_at": updated_at,
+                },
+            )
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
+        fetched = await self.get_by_driver_profile_id(driver_profile_id)
+        assert fetched is not None
+        return fetched

@@ -10,7 +10,10 @@ from fastapi import APIRouter
 from app.api.v1.endpoints.health import router as health_router
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
+from app.modules.dispatch.router import router as dispatch_router
 from app.modules.drivers.router import router as drivers_router
+from app.modules.rides.router import router as rides_router
+from app.modules.trips.router import router as trips_router
 from app.modules.users.router import router as users_router
 from app.modules.vehicles.router import router as vehicles_router
 
@@ -27,3 +30,12 @@ api_router.include_router(users_router, prefix="/users", tags=["users"])
 api_router.include_router(drivers_router, prefix="/drivers", tags=["drivers"])
 api_router.include_router(vehicles_router, prefix="/drivers", tags=["vehicles"])
 api_router.include_router(admin_router, prefix="/admin", tags=["admin"])
+
+# Rides (Milestone 6)
+api_router.include_router(rides_router, prefix="/rides", tags=["rides"])
+
+# Dispatch & Matching (Milestone 7)
+api_router.include_router(dispatch_router, prefix="/dispatch", tags=["dispatch"])
+
+# Trips (Milestone 8)
+api_router.include_router(trips_router, prefix="/trips", tags=["trips"])

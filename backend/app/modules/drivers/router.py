@@ -22,11 +22,14 @@ from app.modules.auth.dependencies import require_driver
 from app.modules.drivers.schemas import (
     DriverAvailabilityRead,
     DriverAvailabilityUpdate,
+    DriverLocationRead,
+    DriverLocationUpdate,
     DriverProfileCreate,
     DriverProfileRead,
     DriverProfileUpdate,
 )
 from app.modules.drivers.service import (
+    DriverLocationNotFoundError,
     DriverNotEligibleError,
     DriverProfileAlreadyExistsError,
     DriverProfileNotFoundError,
@@ -274,6 +277,72 @@ async def update_driver_availability(
     """Transition driver availability between `offline` and `online`."""
     try:
         return await driver_service.update_availability(current_driver, payload)
+    except DriverProfileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except (InactiveDriverAccountError, UnauthorizedDriverRoleError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except DriverNotEligibleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get(
+    "/me/location",
+    response_model=DriverLocationRead,
+    summary="Retrieve authenticated driver's latest stored location",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active driver account"},
+        404: {"description": "Driver profile or location not found"},
+    },
+)
+async def get_driver_location(
+    current_driver: User = Depends(require_driver),
+    driver_service: DriverService = Depends(get_driver_service),
+) -> DriverLocationRead:
+    """Retrieve the authenticated driver's latest stored WGS84 coordinates."""
+    try:
+        return await driver_service.get_location(current_driver)
+    except (DriverProfileNotFoundError, DriverLocationNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except UnauthorizedDriverRoleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+
+
+@router.put(
+    "/me/location",
+    response_model=DriverLocationRead,
+    summary="Update authenticated online driver's WGS84 location",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active driver account"},
+        404: {"description": "Driver profile not found"},
+        409: {"description": "Driver is offline, unapproved, suspended, or lacks eligible vehicle"},
+        422: {"description": "Invalid coordinates"},
+    },
+)
+async def update_driver_location(
+    payload: DriverLocationUpdate,
+    current_driver: User = Depends(require_driver),
+    driver_service: DriverService = Depends(get_driver_service),
+) -> DriverLocationRead:
+    """Atomically UPSERT the online driver's WGS84 location."""
+    try:
+        return await driver_service.update_location(current_driver, payload)
     except DriverProfileNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

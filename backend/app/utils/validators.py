@@ -4,9 +4,29 @@ RideFlow — Shared Validation Helpers (Milestone 5)
 Reusable field validation and normalization utilities shared across domain schemas.
 """
 
+import math
 import re
+from typing import Any
 
 E164_PHONE_RE = re.compile(r"^\+[1-9]\d{6,14}$")
+
+
+def validate_coordinate(
+    value: Any,
+    field_name: str,
+    *,
+    min_val: float,
+    max_val: float,
+) -> float:
+    """Validate that a coordinate is a finite number (rejecting booleans) within bounds."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a finite number.")
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{field_name} must be finite (NaN/Infinity rejected).")
+    if num < min_val or num > max_val:
+        raise ValueError(f"{field_name} must be between {min_val} and {max_val}.")
+    return num
 
 
 def validate_trimmed_text(

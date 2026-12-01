@@ -21,15 +21,18 @@ from app.modules.drivers.models import (
     DriverOnboardingStatus,
     DriverProfile,
 )
-from app.modules.drivers.repository import DriverRepository
+from app.modules.drivers.repository import DriverLocationRepository, DriverRepository
 from app.modules.drivers.schemas import (
     DriverAvailabilityRead,
     DriverAvailabilityUpdate,
+    DriverLocationRead,
+    DriverLocationUpdate,
     DriverProfileCreate,
     DriverProfileRead,
     DriverProfileUpdate,
 )
 from app.modules.users.models import User, UserRole
+from app.modules.users.repository import UserRepository
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +110,11 @@ class InvalidOnboardingStateError(DriverError):
 
 
 class DriverNotEligibleError(DriverError):
-    """Raised when availability transition violates operational or eligibility rules."""
+    """Raised when availability transition or location update violates operational rules."""
+
+
+class DriverLocationNotFoundError(DriverError):
+    """Raised when a driver's stored location has not been recorded yet."""
 
 
 class DriverService:
@@ -121,6 +128,8 @@ class DriverService:
     ) -> None:
         self.session = session
         self.repo = DriverRepository(session)
+        self.location_repo = DriverLocationRepository(session)
+        self.user_repo = UserRepository(session)
         self.vehicle_checker: VehicleEligibilityChecker = (
             vehicle_checker or DefaultPhase2VehicleEligibilityChecker()
         )
@@ -414,6 +423,19 @@ class DriverService:
                 )
 
             if payload.availability_status == DriverAvailabilityStatus.OFFLINE:
+                from app.modules.trips.models import TripStatus
+                from app.modules.trips.repository import TripRepository
+
+                active_trip = await TripRepository(
+                    self.session
+                ).get_active_for_driver_for_update(profile.id)
+                if active_trip is not None and active_trip.status in (
+                    TripStatus.ACCEPTED,
+                    TripStatus.IN_PROGRESS,
+                ):
+                    raise DriverNotEligibleError(
+                        "Cannot go offline while assigned to an accepted or in-progress trip."
+                    )
                 profile.availability_status = DriverAvailabilityStatus.OFFLINE
             elif payload.availability_status == DriverAvailabilityStatus.ONLINE:
                 if not user.is_active:
@@ -429,3 +451,56 @@ class DriverService:
             await self.session.refresh(profile)
 
         return DriverProfileRead.model_validate(profile)
+
+    async def get_location(self, user: User) -> DriverLocationRead:
+        """Retrieve the authenticated driver's latest stored WGS84 location."""
+        self._ensure_driver(user)
+        profile = await self.repo.get_by_user_id(user.id)
+        if profile is None:
+            raise DriverProfileNotFoundError("Driver profile not found.")
+        location = await self.location_repo.get_by_driver_profile_id(profile.id)
+        if location is None:
+            raise DriverLocationNotFoundError(
+                "Driver location has not been recorded yet."
+            )
+        return DriverLocationRead.model_validate(location)
+
+    async def update_location(
+        self,
+        user: User,
+        payload: DriverLocationUpdate,
+    ) -> DriverLocationRead:
+        """
+        Atomically UPSERT the driver's WGS84 location under canonical lock order
+        (`User` -> `DriverProfile`), allowed only for active, eligible, online drivers.
+        """
+        self._ensure_driver(user)
+        now = datetime.now(timezone.utc)
+
+        async with self._transaction():
+            db_user = await self.user_repo.get_by_id_for_update(user.id)
+            if db_user is None or not db_user.is_active:
+                raise InactiveDriverAccountError("Account is inactive.")
+
+            profile = await self.repo.get_by_user_id_for_update(db_user.id)
+            if profile is None:
+                raise DriverProfileNotFoundError("Driver profile not found.")
+
+            if profile.availability_status != DriverAvailabilityStatus.ONLINE:
+                raise DriverNotEligibleError(
+                    "Driver must be online to update location."
+                )
+
+            blockers = await self._compute_blockers(db_user, profile)
+            if blockers:
+                raise DriverNotEligibleError(" ".join(blockers))
+
+            location = await self.location_repo.upsert(
+                driver_profile_id=profile.id,
+                latitude=payload.latitude,
+                longitude=payload.longitude,
+                updated_at=now,
+            )
+
+        logger.info("Updated driver location driver_profile_id=%s", profile.id)
+        return DriverLocationRead.model_validate(location)
