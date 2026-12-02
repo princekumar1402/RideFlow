@@ -16,7 +16,9 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.core.redis import close_redis, init_redis
 from app.database.session import close_db_connection
+from app.modules.tracking.manager import trip_connection_manager
 from app.api.v1.router import api_router
 
 logger = logging.getLogger(__name__)
@@ -40,9 +42,12 @@ async def lifespan(app: FastAPI):
         settings.APP_ENV,
         settings.masked_database_url,
     )
+    await init_redis()
     yield
     # Shutdown
     logger.info("Shutting down %s...", settings.APP_TITLE)
+    await trip_connection_manager.shutdown()
+    await close_redis()
     await close_db_connection()
     logger.info("Shutdown completed successfully.")
 

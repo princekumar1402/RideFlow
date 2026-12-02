@@ -341,6 +341,26 @@ class DriverLocation(Base):
         nullable=False,
         comment="PostGIS WGS84 geography point (longitude, latitude) with GIST index",
     )
+    accuracy_meters: Mapped[float | None] = mapped_column(
+        Float(precision=53),
+        nullable=True,
+        comment="Reported horizontal GPS accuracy in meters (optional)",
+    )
+    speed_mps: Mapped[float | None] = mapped_column(
+        Float(precision=53),
+        nullable=True,
+        comment="Reported device speed in meters/second (optional)",
+    )
+    heading_deg: Mapped[float | None] = mapped_column(
+        Float(precision=53),
+        nullable=True,
+        comment="Reported bearing/heading in degrees [0, 360) (optional)",
+    )
+    recorded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="Device-reported UTC timestamp when coordinate was captured (optional)",
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utc_now,
@@ -378,6 +398,18 @@ class DriverLocation(Base):
         CheckConstraint(
             "longitude >= -180.0 AND longitude <= 180.0",
             name="longitude_range",
+        ),
+        CheckConstraint(
+            "accuracy_meters IS NULL OR accuracy_meters > 0.0",
+            name="accuracy_positive",
+        ),
+        CheckConstraint(
+            "speed_mps IS NULL OR speed_mps >= 0.0",
+            name="speed_non_negative",
+        ),
+        CheckConstraint(
+            "heading_deg IS NULL OR (heading_deg >= 0.0 AND heading_deg < 360.0)",
+            name="heading_range",
         ),
         Index(
             "ix_driver_locations_location",

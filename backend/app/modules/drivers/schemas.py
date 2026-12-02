@@ -3,6 +3,7 @@ RideFlow — Drivers Domain Schemas (Milestone 5, Phase 2)
 """
 
 from datetime import date, datetime, timezone
+import math
 import re
 from typing import Any
 import uuid
@@ -266,6 +267,10 @@ class DriverLocationUpdate(BaseModel):
 
     latitude: float
     longitude: float
+    accuracy_meters: float | None = None
+    speed_mps: float | None = None
+    heading_deg: float | None = None
+    recorded_at: datetime | None = None
 
     @field_validator("latitude", mode="before")
     @classmethod
@@ -281,6 +286,51 @@ class DriverLocationUpdate(BaseModel):
             value, "longitude", min_val=-180.0, max_val=180.0
         )
 
+    @field_validator("accuracy_meters", mode="before")
+    @classmethod
+    def check_accuracy(cls, value: Any) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("accuracy_meters must be a finite number.")
+        num = float(value)
+        if not math.isfinite(num) or num <= 0.0:
+            raise ValueError("accuracy_meters must be a positive finite number.")
+        return num
+
+    @field_validator("speed_mps", mode="before")
+    @classmethod
+    def check_speed(cls, value: Any) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("speed_mps must be a finite number.")
+        num = float(value)
+        if not math.isfinite(num) or num < 0.0:
+            raise ValueError("speed_mps must be a non-negative finite number.")
+        return num
+
+    @field_validator("heading_deg", mode="before")
+    @classmethod
+    def check_heading(cls, value: Any) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("heading_deg must be a finite number.")
+        num = float(value)
+        if not math.isfinite(num) or num < 0.0 or num >= 360.0:
+            raise ValueError("heading_deg must be in [0, 360).")
+        return num
+
+    @field_validator("recorded_at")
+    @classmethod
+    def check_recorded_at(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("recorded_at must be timezone-aware.")
+        return value.astimezone(timezone.utc)
+
 
 class DriverLocationRead(BaseModel):
     """Safe DriverLocation response excluding raw PostGIS geography binary columns."""
@@ -290,4 +340,10 @@ class DriverLocationRead(BaseModel):
     driver_profile_id: uuid.UUID
     latitude: float
     longitude: float
+    accuracy_meters: float | None = None
+    speed_mps: float | None = None
+    heading_deg: float | None = None
+    recorded_at: datetime | None = None
     updated_at: datetime
+    redis_synced: bool = False
+    live_broadcast_sent: bool = False

@@ -7,13 +7,17 @@ application submission/resubmission, and availability state management.
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
+import math
 from typing import Protocol
 import uuid
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.redis import atomic_upsert_driver_location
 
 from app.modules.drivers.models import (
     DriverApprovalStatus,
@@ -115,6 +119,24 @@ class DriverNotEligibleError(DriverError):
 
 class DriverLocationNotFoundError(DriverError):
     """Raised when a driver's stored location has not been recorded yet."""
+
+
+class InvalidLocationTelemetryError(DriverError):
+    """Raised when GPS telemetry fails accuracy, freshness, ordering, or speed checks."""
+
+
+def _haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compute approximate WGS84 surface distance in meters between two coordinates."""
+    radius_m = 6_371_000.0
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_phi / 2.0) ** 2
+        + math.cos(phi1) * math.cos(phi2) * (math.sin(d_lambda / 2.0) ** 2)
+    )
+    return 2.0 * radius_m * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
 class DriverService:
@@ -465,17 +487,102 @@ class DriverService:
             )
         return DriverLocationRead.model_validate(location)
 
+    @staticmethod
+    def validate_telemetry_bounds(
+        payload: DriverLocationUpdate, now: datetime
+    ) -> datetime:
+        """
+        Validate GPS accuracy and temporal bounds (`recorded_at` age & future skew).
+        Returns the effective UTC timestamp (`payload.recorded_at or now`).
+        """
+        if payload.accuracy_meters is not None and (
+            payload.accuracy_meters > settings.TRACKING_MAX_ACCURACY_METERS
+        ):
+            raise InvalidLocationTelemetryError(
+                f"GPS accuracy {payload.accuracy_meters}m exceeds maximum threshold "
+                f"({settings.TRACKING_MAX_ACCURACY_METERS}m)."
+            )
+
+        if payload.recorded_at is not None:
+            if payload.recorded_at < now - timedelta(
+                seconds=settings.TRACKING_MAX_AGE_SECONDS
+            ):
+                raise InvalidLocationTelemetryError(
+                    "Location timestamp is stale."
+                )
+            if payload.recorded_at > now + timedelta(
+                seconds=settings.TRACKING_MAX_FUTURE_SKEW_SECONDS
+            ):
+                raise InvalidLocationTelemetryError(
+                    "Location timestamp is too far in the future."
+                )
+
+        return payload.recorded_at or now
+
+    @staticmethod
+    def evaluate_location_delta(
+        *,
+        prev_lat: float,
+        prev_lon: float,
+        prev_recorded_at: datetime | None,
+        prev_updated_at: datetime,
+        payload: DriverLocationUpdate,
+        effective_recorded_at: datetime,
+        driver_profile_id: uuid.UUID,
+    ) -> bool:
+        """
+        Check monotonic timestamp order, duplicate jitter suppression, and
+        plausible speed between consecutive readings. Returns `True` if duplicate.
+        """
+        if (
+            payload.recorded_at is not None
+            and prev_recorded_at is not None
+            and payload.recorded_at < prev_recorded_at
+        ):
+            raise InvalidLocationTelemetryError(
+                "Out-of-order location update rejected."
+            )
+
+        dist_m = _haversine_meters(
+            prev_lat, prev_lon, payload.latitude, payload.longitude
+        )
+        if (
+            payload.recorded_at is not None
+            and prev_recorded_at is not None
+            and payload.recorded_at == prev_recorded_at
+            and dist_m <= settings.TRACKING_DUPLICATE_DISTANCE_METERS
+        ):
+            return True
+
+        prev_ts = prev_recorded_at or prev_updated_at
+        dt_seconds = (effective_recorded_at - prev_ts).total_seconds()
+        if dt_seconds >= 1.0:
+            implied_speed = dist_m / dt_seconds
+            if implied_speed > settings.TRACKING_MAX_PLAUSIBLE_SPEED_MPS:
+                logger.warning(
+                    "Rejected implausible GPS jump driver_profile_id=%s speed_mps=%.2f",
+                    driver_profile_id,
+                    implied_speed,
+                )
+                raise InvalidLocationTelemetryError(
+                    "Implausible location jump rejected."
+                )
+        return False
+
     async def update_location(
         self,
         user: User,
         payload: DriverLocationUpdate,
     ) -> DriverLocationRead:
         """
-        Atomically UPSERT the driver's WGS84 location under canonical lock order
-        (`User` -> `DriverProfile`), allowed only for active, eligible, online drivers.
+        Atomically UPSERT the driver's WGS84 location in PostgreSQL under canonical lock
+        order (`User` -> `DriverProfile`), allowed for active, eligible `ONLINE` or
+        `ON_TRIP` drivers, then atomically sync latest live state to Redis via Lua.
         """
         self._ensure_driver(user)
         now = datetime.now(timezone.utc)
+        effective_recorded_at = self.validate_telemetry_bounds(payload, now)
+        is_duplicate = False
 
         async with self._transaction():
             db_user = await self.user_repo.get_by_id_for_update(user.id)
@@ -486,21 +593,94 @@ class DriverService:
             if profile is None:
                 raise DriverProfileNotFoundError("Driver profile not found.")
 
-            if profile.availability_status != DriverAvailabilityStatus.ONLINE:
+            if profile.availability_status not in (
+                DriverAvailabilityStatus.ONLINE,
+                DriverAvailabilityStatus.ON_TRIP,
+            ):
                 raise DriverNotEligibleError(
-                    "Driver must be online to update location."
+                    "Driver must be online or on_trip to update location."
                 )
 
             blockers = await self._compute_blockers(db_user, profile)
             if blockers:
                 raise DriverNotEligibleError(" ".join(blockers))
 
-            location = await self.location_repo.upsert(
-                driver_profile_id=profile.id,
-                latitude=payload.latitude,
-                longitude=payload.longitude,
-                updated_at=now,
-            )
+            prev = await self.location_repo.get_by_driver_profile_id(profile.id)
+            if prev is not None:
+                is_duplicate = self.evaluate_location_delta(
+                    prev_lat=prev.latitude,
+                    prev_lon=prev.longitude,
+                    prev_recorded_at=prev.recorded_at,
+                    prev_updated_at=prev.updated_at,
+                    payload=payload,
+                    effective_recorded_at=effective_recorded_at,
+                    driver_profile_id=profile.id,
+                )
+                if is_duplicate:
+                    location = prev
 
-        logger.info("Updated driver location driver_profile_id=%s", profile.id)
-        return DriverLocationRead.model_validate(location)
+            if not is_duplicate:
+                location = await self.location_repo.upsert(
+                    driver_profile_id=profile.id,
+                    latitude=payload.latitude,
+                    longitude=payload.longitude,
+                    accuracy_meters=payload.accuracy_meters,
+                    speed_mps=payload.speed_mps,
+                    heading_deg=payload.heading_deg,
+                    recorded_at=payload.recorded_at,
+                    updated_at=now,
+                )
+                if profile.availability_status == DriverAvailabilityStatus.ON_TRIP:
+                    from app.modules.tracking.service import TripLocationHistoryService
+                    from app.modules.trips.models import TripStatus
+                    from app.modules.trips.repository import TripRepository
+
+                    active_trip = await TripRepository(self.session).get_active_for_driver(
+                        profile.id
+                    )
+                    if (
+                        active_trip is not None
+                        and active_trip.status == TripStatus.IN_PROGRESS
+                    ):
+                        try:
+                            async with self.session.begin_nested():
+                                await TripLocationHistoryService(
+                                    self.session
+                                ).maybe_record_sample(
+                                    trip_id=active_trip.id,
+                                    driver_profile_id=profile.id,
+                                    latitude=payload.latitude,
+                                    longitude=payload.longitude,
+                                    accuracy_meters=payload.accuracy_meters,
+                                    speed_mps=payload.speed_mps,
+                                    heading_deg=payload.heading_deg,
+                                    recorded_at=effective_recorded_at,
+                                    created_at=now,
+                                )
+                        except Exception as exc:
+                            logger.warning(
+                                "Failed to persist REST trip_location_history for trip_id=%s: %s",
+                                active_trip.id,
+                                exc,
+                            )
+
+        redis_synced, _ = await atomic_upsert_driver_location(
+            driver_profile_id=profile.id,
+            latitude=location.latitude,
+            longitude=location.longitude,
+            accuracy_meters=location.accuracy_meters,
+            speed_mps=location.speed_mps,
+            heading_deg=location.heading_deg,
+            recorded_at_ms=int(effective_recorded_at.timestamp() * 1000),
+            updated_at_ms=int(location.updated_at.timestamp() * 1000),
+        )
+
+        logger.info(
+            "Updated driver location driver_profile_id=%s redis_synced=%s",
+            profile.id,
+            redis_synced,
+        )
+        result = DriverLocationRead.model_validate(location)
+        result.redis_synced = redis_synced
+        result.live_broadcast_sent = False
+        return result

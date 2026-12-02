@@ -38,6 +38,7 @@ from app.modules.drivers.service import (
     ExpiredLicenseError,
     InactiveDriverAccountError,
     IncompleteApplicationError,
+    InvalidLocationTelemetryError,
     InvalidOnboardingStateError,
     UnauthorizedDriverRoleError,
     VehicleEligibilityChecker,
@@ -292,6 +293,11 @@ async def update_driver_availability(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except InvalidLocationTelemetryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get(
@@ -356,5 +362,10 @@ async def update_driver_location(
     except DriverNotEligibleError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except InvalidLocationTelemetryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc

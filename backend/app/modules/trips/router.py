@@ -9,11 +9,19 @@ Exposes foundational Trip initialization and retrieval endpoints:
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db_session
 from app.modules.auth.dependencies import get_current_user, require_driver
+from app.modules.tracking.schemas import (
+    TripDriverLocationRead,
+    TripLocationHistoryPage,
+)
+from app.modules.tracking.service import (
+    TripLocationHistoryService,
+    TripTrackingService,
+)
 from app.modules.trips.schemas import TripCancelRequest, TripRead
 from app.modules.trips.service import (
     DispatchNotFoundForTripError,
@@ -24,6 +32,7 @@ from app.modules.trips.service import (
     TripError,
     TripNotFoundError,
     TripService,
+    TripTrackingUnavailableError,
     UnauthorizedTripAccessError,
 )
 from app.modules.users.models import User
@@ -36,6 +45,20 @@ def get_trip_service(
 ) -> TripService:
     """Provide a TripService instance bound to the request's AsyncSession."""
     return TripService(session)
+
+
+def get_trip_tracking_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> TripTrackingService:
+    """Provide a TripTrackingService instance bound to the request's AsyncSession."""
+    return TripTrackingService(session)
+
+
+def get_trip_history_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> TripLocationHistoryService:
+    """Provide a TripLocationHistoryService instance bound to the request's AsyncSession."""
+    return TripLocationHistoryService(session)
 
 
 def _raise_trip_http_error(exc: TripError) -> None:
@@ -54,6 +77,7 @@ def _raise_trip_http_error(exc: TripError) -> None:
             InvalidRideStateForTripError,
             InvalidTripStateTransitionError,
             TripAlreadyExistsError,
+            TripTrackingUnavailableError,
         ),
     ):
         raise HTTPException(
@@ -262,6 +286,69 @@ async def cancel_trip(
             current_user=current_user,
             trip_id=trip_id,
             payload=payload,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/{trip_id}/driver-location",
+    response_model=TripDriverLocationRead,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve live driver location snapshot for an active Trip",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to track this trip"},
+        404: {"description": "Trip not found"},
+        409: {"description": "Trip is not in ACCEPTED or IN_PROGRESS state"},
+    },
+)
+async def get_trip_driver_location(
+    trip_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    tracking_service: TripTrackingService = Depends(get_trip_tracking_service),
+) -> TripDriverLocationRead:
+    """
+    Retrieve the assigned driver's latest GPS location for an `accepted` or
+    `in_progress` Trip. Reads Redis first and falls back to PostgreSQL.
+    """
+    try:
+        return await tracking_service.get_trip_driver_location(
+            current_user=current_user,
+            trip_id=trip_id,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/{trip_id}/location-history",
+    response_model=TripLocationHistoryPage,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve chronological sampled GPS route history for a Trip",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to access this trip's route history"},
+        404: {"description": "Trip not found"},
+    },
+)
+async def get_trip_location_history(
+    trip_id: uuid.UUID,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    history_service: TripLocationHistoryService = Depends(get_trip_history_service),
+) -> TripLocationHistoryPage:
+    """
+    Retrieve paginated, chronologically ordered sampled GPS waypoints recorded
+    during `trip_id`. Permitted for owning passenger, assigned driver, or Admin.
+    """
+    try:
+        return await history_service.get_trip_location_history(
+            current_user=current_user,
+            trip_id=trip_id,
+            limit=limit,
+            offset=offset,
         )
     except TripError as exc:
         _raise_trip_http_error(exc)

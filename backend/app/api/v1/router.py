@@ -13,6 +13,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.dispatch.router import router as dispatch_router
 from app.modules.drivers.router import router as drivers_router
 from app.modules.rides.router import router as rides_router
+from app.modules.tracking.router import router as tracking_router
 from app.modules.trips.router import router as trips_router
 from app.modules.users.router import router as users_router
 from app.modules.vehicles.router import router as vehicles_router
@@ -39,3 +40,6 @@ api_router.include_router(dispatch_router, prefix="/dispatch", tags=["dispatch"]
 
 # Trips (Milestone 8)
 api_router.include_router(trips_router, prefix="/trips", tags=["trips"])
+
+# Real-Time Tracking & WebSocket Tickets (Milestone 9)
+api_router.include_router(tracking_router, prefix="/ws", tags=["tracking"])

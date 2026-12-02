@@ -540,6 +540,7 @@ class DispatchService:
         dispatch_meta = await self.repo.get_by_id(dispatch_id)
         if dispatch_meta is None:
             raise DispatchNotFoundError("Dispatch not found.")
+        cancelled_trip_id: uuid.UUID | None = None
 
         async with self._transaction():
             # Canonical lock order: RideRequest -> RideDispatch
@@ -577,14 +578,29 @@ class DispatchService:
                 dispatch.id
             )
             if active_trip is not None:
-                await cancel_active_trip_for_cascade(
+                cancelled_trip = await cancel_active_trip_for_cascade(
                     self.session,
                     trip_id=active_trip.id,
                     cancelled_at=now,
                     reason=payload.cancellation_reason or "Dispatch cancelled",
                 )
+                if cancelled_trip is not None:
+                    cancelled_trip_id = cancelled_trip.id
             await self.session.flush()
             await self.session.refresh(dispatch)
+
+        if cancelled_trip_id is not None:
+            from app.core.redis import publish_trip_event
+
+            await publish_trip_event(
+                cancelled_trip_id,
+                {
+                    "type": "trip_status",
+                    "trip_id": str(cancelled_trip_id),
+                    "status": "cancelled",
+                    "reason": payload.cancellation_reason or "Dispatch cancelled",
+                },
+            )
 
         logger.info("Cancelled dispatch id=%s ride_id=%s", dispatch.id, dispatch.ride_request_id)
         return DispatchRead.model_validate(dispatch)

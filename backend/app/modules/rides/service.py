@@ -265,6 +265,7 @@ class RideService:
         now = datetime.now(timezone.utc)
         payload = payload or RideCancelRequest()
         expired_conflict = False
+        cancelled_trip_id: uuid.UUID | None = None
 
         async with self._transaction():
             ride = await self.repo.get_owned_for_update(ride_id, user.id)
@@ -303,18 +304,34 @@ class RideService:
                     ride.id
                 )
                 if active_trip is not None:
-                    await cancel_active_trip_for_cascade(
+                    cancelled_trip = await cancel_active_trip_for_cascade(
                         self.session,
                         trip_id=active_trip.id,
                         cancelled_at=now,
                         reason=payload.cancellation_reason
                         or "Ride request cancelled by passenger",
                     )
+                    if cancelled_trip is not None:
+                        cancelled_trip_id = cancelled_trip.id
                 await self.session.refresh(ride)
 
         if expired_conflict:
             raise InvalidRideStateTransitionError(
                 "Ride request has expired and cannot be cancelled."
+            )
+
+        if cancelled_trip_id is not None:
+            from app.core.redis import publish_trip_event
+
+            await publish_trip_event(
+                cancelled_trip_id,
+                {
+                    "type": "trip_status",
+                    "trip_id": str(cancelled_trip_id),
+                    "status": "cancelled",
+                    "reason": payload.cancellation_reason
+                    or "Ride request cancelled by passenger",
+                },
             )
 
         logger.info(

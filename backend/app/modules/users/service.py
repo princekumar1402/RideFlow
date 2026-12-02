@@ -211,6 +211,8 @@ class UserService:
             )
 
         now = datetime.now(timezone.utc)
+        cancelled_trip_id: uuid.UUID | None = None
+        cancelled_trip_reason: str | None = None
         async with self._transaction():
             # Lock User row first (canonical order: User -> DriverProfile / RideRequest)
             db_user = await self.user_repo.get_by_id_for_update(user.id)
@@ -276,6 +278,9 @@ class UserService:
                                 reason="Driver account deactivated",
                                 force_driver_offline=True,
                             )
+                            if cancelled_trip is not None:
+                                cancelled_trip_id = cancelled_trip.id
+                                cancelled_trip_reason = "Driver account deactivated"
                             if (
                                 cancelled_trip is not None
                                 and ride is not None
@@ -316,13 +321,37 @@ class UserService:
                             self.session
                         ).get_by_ride_request_id(active_ride.id)
                         if active_pax_trip is not None:
-                            await cancel_active_trip_for_cascade(
+                            cancelled_pax_trip = await cancel_active_trip_for_cascade(
                                 self.session,
                                 trip_id=active_pax_trip.id,
                                 cancelled_at=now,
                                 reason="Passenger account deactivated",
                             )
+                            if cancelled_pax_trip is not None:
+                                cancelled_trip_id = cancelled_pax_trip.id
+                                cancelled_trip_reason = "Passenger account deactivated"
                 await self.session.flush()
+
+        # Best-effort cache cleanup and Pub/Sub terminal event after DB commit
+        if db_user.role == UserRole.DRIVER:
+            driver_profile = await self.driver_repo.get_by_user_id(user.id)
+            if driver_profile is not None:
+                from app.core.redis import delete_driver_location_from_redis
+
+                await delete_driver_location_from_redis(driver_profile.id)
+
+        if cancelled_trip_id is not None:
+            from app.core.redis import publish_trip_event
+
+            await publish_trip_event(
+                cancelled_trip_id,
+                {
+                    "type": "trip_status",
+                    "trip_id": str(cancelled_trip_id),
+                    "status": "cancelled",
+                    "reason": cancelled_trip_reason,
+                },
+            )
 
         logger.info("User self-deactivated id=%s", user.id)
         return AccountDeactivateResponse()

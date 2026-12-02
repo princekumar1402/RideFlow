@@ -169,6 +169,10 @@ class DriverLocationRepository:
         latitude: float,
         longitude: float,
         updated_at: datetime,
+        accuracy_meters: float | None = None,
+        speed_mps: float | None = None,
+        heading_deg: float | None = None,
+        recorded_at: datetime | None = None,
     ) -> DriverLocation:
         """
         Atomically create or update the driver's single location row using PostgreSQL
@@ -183,6 +187,10 @@ class DriverLocationRepository:
                 latitude=latitude,
                 longitude=longitude,
                 location=point,
+                accuracy_meters=accuracy_meters,
+                speed_mps=speed_mps,
+                heading_deg=heading_deg,
+                recorded_at=recorded_at,
                 updated_at=updated_at,
             )
             .on_conflict_do_update(
@@ -191,6 +199,10 @@ class DriverLocationRepository:
                     "latitude": latitude,
                     "longitude": longitude,
                     "location": point,
+                    "accuracy_meters": accuracy_meters,
+                    "speed_mps": speed_mps,
+                    "heading_deg": heading_deg,
+                    "recorded_at": recorded_at,
                     "updated_at": updated_at,
                 },
             )

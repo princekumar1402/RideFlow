@@ -500,11 +500,6 @@ class TestDriverLocationAuthAndEligibility:
 
                 for bad_state in (
                     {
-                        "availability_status": DriverAvailabilityStatus.ON_TRIP,
-                        "approval_status": DriverApprovalStatus.APPROVED,
-                        "onboarding_status": DriverOnboardingStatus.COMPLETED,
-                    },
-                    {
                         "availability_status": DriverAvailabilityStatus.OFFLINE,
                         "approval_status": DriverApprovalStatus.SUSPENDED,
                         "onboarding_status": DriverOnboardingStatus.COMPLETED,

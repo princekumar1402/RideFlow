@@ -77,6 +77,10 @@ class InvalidTripStateTransitionError(TripError):
     """Raised when a Trip state transition is invalid for its current status."""
 
 
+class TripTrackingUnavailableError(TripError):
+    """Raised when live tracking is requested for a Trip not in ACCEPTED/IN_PROGRESS."""
+
+
 # ---------------------------------------------------------------------------
 # Trip Service (Phase 1)
 # ---------------------------------------------------------------------------
@@ -635,6 +639,16 @@ class TripService:
             trip.driver_profile_id,
             trip.ride_request_id,
         )
+        from app.core.redis import publish_trip_event
+
+        await publish_trip_event(
+            trip.id,
+            {
+                "type": "trip_status",
+                "trip_id": str(trip.id),
+                "status": "completed",
+            },
+        )
         return TripRead.model_validate(trip)
 
     async def cancel_trip(
@@ -732,6 +746,17 @@ class TripService:
             trip.id,
             trip.driver_profile_id,
             trip.ride_request_id,
+        )
+        from app.core.redis import publish_trip_event
+
+        await publish_trip_event(
+            trip.id,
+            {
+                "type": "trip_status",
+                "trip_id": str(trip.id),
+                "status": "cancelled",
+                "reason": trip.cancellation_reason,
+            },
         )
         return TripRead.model_validate(trip)
 
