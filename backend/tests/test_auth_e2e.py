@@ -302,6 +302,10 @@ class TestSecurityAuditRegressions:
             DEBUG=False,
             SECRET_KEY=valid_secret,
             DATABASE_URL=valid_db,
+            PAYMENT_PROVIDER="razorpay",
+            RAZORPAY_KEY_ID="rzp_live_test_key",
+            RAZORPAY_KEY_SECRET="rzp_live_test_secret",
+            RAZORPAY_WEBHOOK_SECRET="rzp_live_webhook_secret",
         )
         assert prod.APP_ENV == "production"
 

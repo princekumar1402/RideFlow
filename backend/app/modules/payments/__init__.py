@@ -1,2 +1,1 @@
-﻿"payments module - placeholder (implementation begins in a future milestone)"
-
+"""RideFlow Payments Module (Milestone 10, Phase 2)."""

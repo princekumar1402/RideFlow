@@ -14,6 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db_session
 from app.modules.auth.dependencies import get_current_user, require_driver
+from app.modules.fares.schemas import TripFareRead
+from app.modules.fares.service import (
+    FareError,
+    FareNotFoundError,
+    FareService,
+    TripFareNotFinalizedError,
+    UnauthorizedFareAccessError,
+)
 from app.modules.tracking.schemas import (
     TripDriverLocationRead,
     TripLocationHistoryPage,
@@ -59,6 +67,13 @@ def get_trip_history_service(
 ) -> TripLocationHistoryService:
     """Provide a TripLocationHistoryService instance bound to the request's AsyncSession."""
     return TripLocationHistoryService(session)
+
+
+def get_trip_fare_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> FareService:
+    """Provide a FareService instance bound to the request's AsyncSession."""
+    return FareService(session)
 
 
 def _raise_trip_http_error(exc: TripError) -> None:
@@ -352,3 +367,47 @@ async def get_trip_location_history(
         )
     except TripError as exc:
         _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/{trip_id}/fare",
+    response_model=TripFareRead,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve the finalized immutable fare breakdown for a Trip",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to access this trip's fare"},
+        404: {"description": "Trip not found"},
+        409: {"description": "Trip fare has not been finalized yet"},
+    },
+)
+async def get_trip_fare(
+    trip_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    fare_service: FareService = Depends(get_trip_fare_service),
+) -> TripFareRead:
+    """
+    Retrieve the finalized `TripFare` for `trip_id`.
+    Permitted for owning passenger, assigned driver, or Admin.
+    """
+    try:
+        return await fare_service.get_trip_fare(
+            current_user=current_user,
+            trip_id=trip_id,
+        )
+    except UnauthorizedFareAccessError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
+        ) from exc
+    except FareNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except TripFareNotFinalizedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except FareError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc

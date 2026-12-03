@@ -631,6 +631,13 @@ class TripService:
                 await self.ride_repo.mark_completed(ride)
 
             await self.session.flush()
+            from app.modules.fares.service import FareService
+
+            await FareService(self.session).finalize_trip_fare(
+                trip=trip,
+                ride=ride,
+                finalized_at=now,
+            )
             await self.session.refresh(trip)
 
         logger.info(

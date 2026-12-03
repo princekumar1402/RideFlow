@@ -70,6 +70,13 @@ async def _cleanup(
         normalized = [e.strip().lower() for e in emails]
         async with async_session_factory() as session:
             async with session.begin():
+                from app.modules.fares.models import TripFare
+
+                user_ids_subq = select(User.id).where(User.email.in_(normalized))
+                trip_ids_subq = select(Trip.id).where(Trip.passenger_id.in_(user_ids_subq))
+                await session.execute(
+                    delete(TripFare).where(TripFare.trip_id.in_(trip_ids_subq))
+                )
                 await session.execute(delete(User).where(User.email.in_(normalized)))
     if driver_profile_ids:
         client = await get_redis_client()

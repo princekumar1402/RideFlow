@@ -22,6 +22,8 @@ import app.modules.rides.models  # noqa: F401
 import app.modules.dispatch.models  # noqa: F401
 import app.modules.trips.models  # noqa: F401
 import app.modules.tracking.models  # noqa: F401
+import app.modules.fares.models  # noqa: F401
+import app.modules.payments.models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

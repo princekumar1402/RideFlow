@@ -12,6 +12,12 @@ from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
 from app.modules.dispatch.router import router as dispatch_router
 from app.modules.drivers.router import router as drivers_router
+from app.modules.fares.router import router as fares_router
+from app.modules.payments.router import (
+    admin_payment_router,
+    router as payments_router,
+    webhook_router as payment_webhooks_router,
+)
 from app.modules.rides.router import router as rides_router
 from app.modules.tracking.router import router as tracking_router
 from app.modules.trips.router import router as trips_router
@@ -43,3 +49,15 @@ api_router.include_router(trips_router, prefix="/trips", tags=["trips"])
 
 # Real-Time Tracking & WebSocket Tickets (Milestone 9)
 api_router.include_router(tracking_router, prefix="/ws", tags=["tracking"])
+
+# Fares & Estimates (Milestone 10)
+api_router.include_router(fares_router, prefix="/fares", tags=["fares"])
+
+# Payments (Milestone 10, Phase 2 & 3)
+api_router.include_router(payments_router, prefix="/trips", tags=["payments"])
+api_router.include_router(
+    payment_webhooks_router, prefix="/webhooks", tags=["payment-webhooks"]
+)
+api_router.include_router(
+    admin_payment_router, prefix="/admin", tags=["admin-payments"]
+)
