@@ -3,16 +3,26 @@ RideFlow — Payments Domain Schemas (Milestone 10, Phase 2)
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.payments.models import (
+    CancellationSettlementStatus,
+    LedgerEntryType,
     PaymentMethod,
     PaymentProvider,
     PaymentStatus,
+    PayoutMethodType,
+    PayoutMethodVerificationStatus,
+    PayoutProvider,
+    PayoutStatus,
+    RefundStatus,
 )
+from app.modules.rides.models import RideType
+from app.modules.trips.models import TripStatus
+from app.modules.users.models import UserRole
 
 
 class OnlinePaymentInitiateRequest(BaseModel):
@@ -113,6 +123,285 @@ class ReconciliationResultRead(BaseModel):
         "uncertain",
         "conflicting",
         "rejected",
+        "already_terminal",
+    ]
+    detail: str | None = None
+
+
+class RefundCreateRequest(BaseModel):
+    """
+    Request payload for `POST /api/v1/payments/{payment_id}/refunds`.
+    If `amount_paise` is omitted, refunds the full remaining refundable balance.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount_paise: int | None = Field(default=None, gt=0)
+    reason: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Reason must not be blank.")
+        return cleaned
+
+
+class CashRefundRequest(BaseModel):
+    """
+    Request payload for `POST /api/v1/trips/{trip_id}/refunds/cash` (ADMIN only).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount_paise: int | None = Field(default=None, gt=0)
+    reason: str = Field(..., min_length=1, max_length=255)
+    settlement_reference: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("reason", "settlement_reference")
+    @classmethod
+    def strip_non_empty_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field must not be blank.")
+        return cleaned
+
+
+class RefundRead(BaseModel):
+    """
+    Safe public representation of a `Refund`.
+    Never exposes lease tokens, raw gateway payloads, or secrets.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    payment_id: uuid.UUID
+    trip_id: uuid.UUID
+    passenger_id: uuid.UUID
+    initiated_by_user_id: uuid.UUID
+    settled_by_user_id: uuid.UUID | None
+    settlement_reference: str | None
+    method: PaymentMethod
+    provider: PaymentProvider
+    status: RefundStatus
+    amount_paise: int
+    currency: str
+    reason: str
+    gateway_refund_id: str | None
+    manual_review_required: bool
+    processed_at: datetime | None
+    failed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RefundReconcileResultRead(BaseModel):
+    """Safe normalized response for `POST /api/v1/admin/refunds/{refund_id}/reconcile`."""
+
+    refund: RefundRead
+    outcome: Literal[
+        "succeeded",
+        "processing",
+        "failed",
+        "pending",
+        "uncertain",
+        "conflicting",
+        "manual_review",
+        "already_terminal",
+    ]
+    detail: str | None = None
+
+
+class CancellationChargeRead(BaseModel):
+    """Safe public representation of a `CancellationCharge`."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    trip_id: uuid.UUID
+    passenger_id: uuid.UUID
+    cancelled_by_user_id: uuid.UUID
+    cancelled_by_role: UserRole
+    trip_status_at_cancel: TripStatus
+    ride_type: RideType
+    fee_paise: int
+    currency: str
+    grace_period_applied: bool
+    policy_snapshot: dict[str, Any]
+    settlement_status: CancellationSettlementStatus
+    payment_id: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DriverEarningsSummaryRead(BaseModel):
+    """Safe driver earnings and balance summary (`GET /api/v1/drivers/me/earnings/summary`)."""
+
+    driver_profile_id: uuid.UUID
+    currency: str
+    lifetime_earned_paise: int
+    pending_earnings_paise: int
+    available_balance_paise: int
+    reserved_payout_paise: int
+    settled_payout_paise: int
+    deficit_paise: int
+
+
+class DriverLedgerEntryRead(BaseModel):
+    """Safe representation of an immutable `DriverLedgerEntry`."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    driver_profile_id: uuid.UUID
+    entry_type: LedgerEntryType
+    amount_paise: int
+    currency: str
+    trip_id: uuid.UUID | None
+    payment_id: uuid.UUID | None
+    refund_id: uuid.UUID | None
+    payout_id: uuid.UUID | None
+    created_by_user_id: uuid.UUID | None
+    description: str
+    calculation_snapshot: dict[str, Any] | None
+    created_at: datetime
+
+
+class AdminLedgerAdjustmentRequest(BaseModel):
+    """Request payload for `POST /api/v1/admin/drivers/{driver_profile_id}/adjustments`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount_paise: int
+    reason: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("amount_paise")
+    @classmethod
+    def validate_non_zero(cls, value: int) -> int:
+        if isinstance(value, bool) or value == 0:
+            raise ValueError("amount_paise must be a non-zero integer.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reason must not be blank.")
+        return cleaned
+
+
+class PayoutMethodCreateRequest(BaseModel):
+    """Request payload for `POST /api/v1/drivers/me/payout-methods`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method_type: PayoutMethodType
+    masked_account: str = Field(..., min_length=4, max_length=64)
+    account_holder_name: str = Field(..., min_length=2, max_length=100)
+    is_primary: bool = False
+
+    @field_validator("masked_account", "account_holder_name")
+    @classmethod
+    def strip_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field must not be blank.")
+        return cleaned
+
+
+class PayoutMethodVerifyRequest(BaseModel):
+    """Admin request payload for verifying/rejecting a `DriverPayoutMethod`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[
+        PayoutMethodVerificationStatus.VERIFIED,
+        PayoutMethodVerificationStatus.REJECTED,
+    ]
+
+
+class DriverPayoutMethodRead(BaseModel):
+    """
+    Safe public representation of a `DriverPayoutMethod`.
+    Never exposes `provider_fund_account_token` or full account secrets.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    driver_profile_id: uuid.UUID
+    method_type: PayoutMethodType
+    provider: PayoutProvider
+    masked_account: str
+    account_holder_name: str
+    verification_status: PayoutMethodVerificationStatus
+    is_primary: bool
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PayoutCreateRequest(BaseModel):
+    """Request payload for `POST /api/v1/drivers/me/payouts`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount_paise: int = Field(..., gt=0)
+    payout_method_id: uuid.UUID | None = None
+
+
+class PayoutCancelRequest(BaseModel):
+    """Optional reason for cancelling an eligible `DriverPayout`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="Cancelled", min_length=1, max_length=255)
+
+
+class DriverPayoutRead(BaseModel):
+    """
+    Safe public representation of a `DriverPayout`.
+    Never exposes lease tokens, raw gateway payloads, or provider tokens.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    driver_profile_id: uuid.UUID
+    payout_method_id: uuid.UUID
+    initiated_by_user_id: uuid.UUID
+    approved_by_user_id: uuid.UUID | None
+    provider: PayoutProvider
+    status: PayoutStatus
+    amount_paise: int
+    currency: str
+    gateway_payout_id: str | None
+    manual_review_required: bool
+    approved_at: datetime | None
+    paid_at: datetime | None
+    failed_at: datetime | None
+    reversed_at: datetime | None
+    failure_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PayoutReconcileResultRead(BaseModel):
+    """Safe normalized response for `POST /api/v1/admin/payouts/{payout_id}/reconcile`."""
+
+    payout: DriverPayoutRead
+    outcome: Literal[
+        "paid",
+        "processing",
+        "failed",
+        "reversed",
+        "pending",
+        "uncertain",
+        "conflicting",
+        "manual_review",
         "already_terminal",
     ]
     detail: str | None = None

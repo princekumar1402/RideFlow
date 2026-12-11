@@ -76,6 +76,16 @@ async def _cleanup(
         normalized = [e.strip().lower() for e in emails]
         async with async_session_factory() as session:
             async with session.begin():
+                from sqlalchemy import select as sa_select
+                from app.modules.payments.models import CancellationCharge
+
+                user_ids_subq = sa_select(User.id).where(User.email.in_(normalized))
+                await session.execute(
+                    delete(CancellationCharge).where(
+                        (CancellationCharge.passenger_id.in_(user_ids_subq))
+                        | (CancellationCharge.cancelled_by_user_id.in_(user_ids_subq))
+                    )
+                )
                 await session.execute(delete(User).where(User.email.in_(normalized)))
     if driver_profile_ids:
         client = await get_redis_client()

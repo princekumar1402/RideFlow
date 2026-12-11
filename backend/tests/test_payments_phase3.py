@@ -100,6 +100,25 @@ async def _cleanup(
                     delete(WebhookEvent).where(WebhookEvent.event_id.in_(event_ids))
                 )
             if trip_ids:
+                from sqlalchemy import text
+                from app.modules.payments.models import DriverBalance, DriverLedgerEntry
+                from app.modules.trips.models import Trip
+
+                await session.execute(
+                    text("ALTER TABLE driver_ledger_entries DISABLE TRIGGER trg_driver_ledger_entries_immutable")
+                )
+                try:
+                    await session.execute(
+                        delete(DriverLedgerEntry).where(DriverLedgerEntry.trip_id.in_(trip_ids))
+                    )
+                finally:
+                    await session.execute(
+                        text("ALTER TABLE driver_ledger_entries ENABLE TRIGGER trg_driver_ledger_entries_immutable")
+                    )
+                drv_ids_subq = select(Trip.driver_profile_id).where(Trip.id.in_(trip_ids))
+                await session.execute(
+                    delete(DriverBalance).where(DriverBalance.driver_profile_id.in_(drv_ids_subq))
+                )
                 pay_ids_subq = select(Payment.id).where(Payment.trip_id.in_(trip_ids))
                 await session.execute(
                     delete(WebhookEvent).where(WebhookEvent.payment_id.in_(pay_ids_subq))

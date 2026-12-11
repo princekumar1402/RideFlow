@@ -701,8 +701,13 @@ class PaymentService:
         outcome_time = datetime.now(timezone.utc)
         conflict_detail: str | None = None
         result_read: PaymentRead | None = None
+        trip_meta = await self.trip_repo.get_by_id(trip_id)
 
         async with self._transaction():
+            if trip_meta is not None and trip_meta.driver_profile_id is not None:
+                await self.driver_repo.get_by_id_for_update(
+                    trip_meta.driver_profile_id
+                )
             await self.trip_repo.get_by_id_for_update(trip_id)
             locked_payment = await self.payment_repo.get_by_id_for_update(payment_id)
             assert locked_payment is not None
@@ -761,6 +766,13 @@ class PaymentService:
                         )
                         conflict_detail = outcome.detail or "Payment verification conflict."
                     else:
+                        await self.session.flush()
+                        if locked_payment.status == PaymentStatus.CAPTURED:
+                            from app.modules.payments.earnings import EarningsService
+
+                            await EarningsService(self.session).record_trip_earning_in_tx(
+                                trip_id=trip_id
+                            )
                         attempt_status = (
                             PaymentAttemptStatus.FAILED
                             if target_outcome == "failed"
@@ -837,8 +849,13 @@ class PaymentService:
             if idempotency_key is not None
             else None
         )
+        trip_meta = await self.trip_repo.get_by_id(trip_id)
 
         async with self._transaction():
+            if trip_meta is not None and trip_meta.driver_profile_id is not None:
+                await self.driver_repo.get_by_id_for_update(
+                    trip_meta.driver_profile_id
+                )
             trip = await self.trip_repo.get_by_id_for_update(trip_id)
             if trip is None:
                 raise PaymentNotFoundError(f"Trip '{trip_id}' not found.")
@@ -906,6 +923,11 @@ class PaymentService:
                     "Concurrent or duplicate cash settlement detected."
                 ) from exc
 
+            from app.modules.payments.earnings import EarningsService
+
+            await EarningsService(self.session).record_trip_earning_in_tx(
+                trip_id=trip.id
+            )
             await self.session.refresh(payment)
             logger.info(
                 "Cash payment settled id=%s trip_id=%s settled_by=%s amount_paise=%s",

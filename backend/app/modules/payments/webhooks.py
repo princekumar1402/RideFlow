@@ -23,17 +23,29 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.modules.drivers.repository import DriverRepository
 from app.modules.payments.gateway import (
     PaymentGateway,
     get_payment_gateway,
     sanitize_gateway_payload,
 )
 from app.modules.payments.models import (
+    DriverPayout,
     Payment,
+    PaymentStatus,
+    Refund,
+    RefundStatus,
     WebhookEvent,
     WebhookProcessingStatus,
 )
-from app.modules.payments.repository import PaymentRepository
+from app.modules.payments.payouts import apply_authoritative_payout_outcome_in_tx
+from app.modules.payments.refunds import apply_authoritative_refund_outcome
+from app.modules.payments.repository import (
+    EarningsRepository,
+    PaymentRepository,
+    PayoutRepository,
+    RefundRepository,
+)
 from app.modules.payments.schemas import WebhookAckResponse
 from app.modules.payments.service import (
     PaymentError,
@@ -49,6 +61,12 @@ SUPPORTED_WEBHOOK_EVENTS: frozenset[str] = frozenset(
         "payment.captured",
         "order.paid",
         "payment.failed",
+        "refund.created",
+        "refund.processed",
+        "refund.failed",
+        "payout.processed",
+        "payout.failed",
+        "payout.reversed",
     }
 )
 
@@ -72,9 +90,16 @@ class WebhookLeaseError(PaymentError):
 @dataclass(frozen=True)
 class _ParsedWebhookAction:
     kind: Literal["apply", "ignore", "permanent_fail"]
+    entity_type: Literal["payment", "refund", "payout"] = "payment"
     target_outcome: Literal["authorized", "captured", "failed"] | None = None
+    target_refund_outcome: Literal["processing", "succeeded", "failed"] | None = None
+    target_payout_outcome: Literal["processing", "paid", "failed", "reversed"] | None = None
     gateway_payment_id: str | None = None
     gateway_order_id: str | None = None
+    gateway_refund_id: str | None = None
+    gateway_payout_id: str | None = None
+    rideflow_refund_ref: str | None = None
+    rideflow_payout_ref: str | None = None
     amount_paise: int | None = None
     currency: str | None = None
     receipt: str | None = None
@@ -95,7 +120,13 @@ def _derive_event_id(
     if isinstance(payload_obj, dict):
         pay_ent = (payload_obj.get("payment") or {}).get("entity")
         ord_ent = (payload_obj.get("order") or {}).get("entity")
-        if isinstance(pay_ent, dict) and pay_ent.get("id"):
+        ref_ent = (payload_obj.get("refund") or {}).get("entity")
+        pout_ent = (payload_obj.get("payout") or {}).get("entity")
+        if isinstance(pout_ent, dict) and pout_ent.get("id") and event_type.startswith("payout."):
+            entity_id = str(pout_ent["id"])
+        elif isinstance(ref_ent, dict) and ref_ent.get("id") and event_type.startswith("refund."):
+            entity_id = str(ref_ent["id"])
+        elif isinstance(pay_ent, dict) and pay_ent.get("id"):
             entity_id = str(pay_ent["id"])
         elif isinstance(ord_ent, dict) and ord_ent.get("id"):
             entity_id = str(ord_ent["id"])
@@ -122,6 +153,105 @@ def _parse_razorpay_event(
         return _ParsedWebhookAction(
             kind="permanent_fail",
             reason="Webhook payload missing 'payload' object.",
+        )
+
+    if event_type.startswith("payout."):
+        payout_wrap = payload_obj.get("payout")
+        payout_entity = (
+            payout_wrap.get("entity") if isinstance(payout_wrap, dict) else None
+        )
+        if not isinstance(payout_entity, dict):
+            return _ParsedWebhookAction(
+                kind="permanent_fail",
+                entity_type="payout",
+                reason=f"Webhook event '{event_type}' missing payout.entity.",
+            )
+        pout_id = payout_entity.get("id")
+        amount = payout_entity.get("amount")
+        currency = payout_entity.get("currency")
+        ref_id = payout_entity.get("reference_id")
+        if (
+            not isinstance(pout_id, str)
+            or not pout_id.strip()
+            or isinstance(amount, bool)
+            or not isinstance(amount, int)
+            or not isinstance(currency, str)
+            or not currency.strip()
+        ):
+            return _ParsedWebhookAction(
+                kind="permanent_fail",
+                entity_type="payout",
+                reason=f"Webhook event '{event_type}' has invalid payout.entity fields.",
+            )
+        payout_outcome_map: dict[str, Literal["processing", "paid", "failed", "reversed"]] = {
+            "payout.processed": "paid",
+            "payout.failed": "failed",
+            "payout.reversed": "reversed",
+        }
+        return _ParsedWebhookAction(
+            kind="apply",
+            entity_type="payout",
+            target_payout_outcome=payout_outcome_map[event_type],
+            gateway_payout_id=pout_id.strip(),
+            rideflow_payout_ref=(
+                ref_id.strip() if isinstance(ref_id, str) and ref_id.strip() else None
+            ),
+            amount_paise=amount,
+            currency=currency.strip().upper(),
+        )
+
+    if event_type.startswith("refund."):
+        refund_wrap = payload_obj.get("refund")
+        refund_entity = (
+            refund_wrap.get("entity") if isinstance(refund_wrap, dict) else None
+        )
+        if not isinstance(refund_entity, dict):
+            return _ParsedWebhookAction(
+                kind="permanent_fail",
+                entity_type="refund",
+                reason=f"Webhook event '{event_type}' missing refund.entity.",
+            )
+        ref_id = refund_entity.get("id")
+        pay_id = refund_entity.get("payment_id")
+        amount = refund_entity.get("amount")
+        currency = refund_entity.get("currency")
+        if (
+            not isinstance(ref_id, str)
+            or not ref_id.strip()
+            or not isinstance(pay_id, str)
+            or not pay_id.strip()
+            or isinstance(amount, bool)
+            or not isinstance(amount, int)
+            or not isinstance(currency, str)
+            or not currency.strip()
+        ):
+            return _ParsedWebhookAction(
+                kind="permanent_fail",
+                entity_type="refund",
+                reason=f"Webhook event '{event_type}' has invalid refund.entity fields.",
+            )
+        notes_raw = refund_entity.get("notes")
+        rf_ref: str | None = None
+        if isinstance(notes_raw, dict) and isinstance(
+            notes_raw.get("rideflow_refund_id"), str
+        ):
+            val = notes_raw["rideflow_refund_id"].strip()
+            if val:
+                rf_ref = val
+        refund_outcome_map: dict[str, Literal["processing", "succeeded", "failed"]] = {
+            "refund.created": "processing",
+            "refund.processed": "succeeded",
+            "refund.failed": "failed",
+        }
+        return _ParsedWebhookAction(
+            kind="apply",
+            entity_type="refund",
+            target_refund_outcome=refund_outcome_map[event_type],
+            gateway_refund_id=ref_id.strip(),
+            gateway_payment_id=pay_id.strip(),
+            rideflow_refund_ref=rf_ref,
+            amount_paise=amount,
+            currency=currency.strip().upper(),
         )
 
     payment_wrap = payload_obj.get("payment")
@@ -196,7 +326,11 @@ class WebhookService:
         self.session = session
         self._gateway = gateway
         self.payment_repo = PaymentRepository(session)
+        self.refund_repo = RefundRepository(session)
+        self.payout_repo = PayoutRepository(session)
+        self.earnings_repo = EarningsRepository(session)
         self.trip_repo = TripRepository(session)
+        self.driver_repo = DriverRepository(session)
 
     @property
     def gateway(self) -> PaymentGateway:
@@ -413,13 +547,49 @@ class WebhookService:
         action = _parse_razorpay_event(event_type, event_payload)
 
         # ------------------------------------------------------------------
-        # Tx 3: Canonical Locking (Trip -> Payment -> WebhookEvent) & Fence
+        # Tx 3: Canonical Locking (Trip -> Payment [-> Refund] -> WebhookEvent) & Fence
         # ------------------------------------------------------------------
         final_status: WebhookProcessingStatus = WebhookProcessingStatus.IGNORED
 
         async with self._transaction():
             target_payment_ref: Payment | None = None
-            if action.kind == "apply":
+            target_refund_ref: Refund | None = None
+            target_payout_ref: DriverPayout | None = None
+            if action.kind == "apply" and action.entity_type == "payout":
+                if action.gateway_payout_id:
+                    target_payout_ref = await self.payout_repo.get_by_gateway_payout_id(
+                        action.gateway_payout_id
+                    )
+                if (
+                    target_payout_ref is None
+                    and action.rideflow_payout_ref
+                    and action.rideflow_payout_ref.startswith("rf_payout_")
+                ):
+                    try:
+                        parsed_poid = uuid.UUID(
+                            action.rideflow_payout_ref[len("rf_payout_") :]
+                        )
+                        target_payout_ref = await self.payout_repo.get_payout_by_id(
+                            parsed_poid
+                        )
+                    except ValueError:
+                        target_payout_ref = None
+            elif action.kind == "apply" and action.entity_type == "refund":
+                if action.gateway_refund_id:
+                    target_refund_ref = await self.refund_repo.get_by_gateway_refund_id(
+                        action.gateway_refund_id
+                    )
+                if (
+                    target_refund_ref is None
+                    and action.rideflow_refund_ref
+                    and action.rideflow_refund_ref.startswith("rf_ref_")
+                ):
+                    try:
+                        parsed_rid = uuid.UUID(action.rideflow_refund_ref[len("rf_ref_") :])
+                        target_refund_ref = await self.refund_repo.get_by_id(parsed_rid)
+                    except ValueError:
+                        target_refund_ref = None
+            elif action.kind == "apply":
                 if action.gateway_payment_id:
                     target_payment_ref = await self.payment_repo.get_by_gateway_payment_id(
                         action.gateway_payment_id
@@ -440,7 +610,30 @@ class WebhookService:
                         target_payment_ref = None
 
             locked_payment: Payment | None = None
-            if target_payment_ref is not None:
+            locked_refund: Refund | None = None
+            locked_payout: DriverPayout | None = None
+            if target_payout_ref is not None:
+                await self.driver_repo.get_by_id_for_update(
+                    target_payout_ref.driver_profile_id
+                )
+                locked_payout = await self.payout_repo.get_payout_by_id_for_update(
+                    target_payout_ref.id
+                )
+            elif target_refund_ref is not None:
+                t_meta = await self.trip_repo.get_by_id(target_refund_ref.trip_id)
+                if t_meta is not None and t_meta.driver_profile_id is not None:
+                    await self.driver_repo.get_by_id_for_update(t_meta.driver_profile_id)
+                await self.trip_repo.get_by_id_for_update(target_refund_ref.trip_id)
+                locked_payment = await self.payment_repo.get_by_id_for_update(
+                    target_refund_ref.payment_id
+                )
+                locked_refund = await self.refund_repo.get_by_id_for_update(
+                    target_refund_ref.id
+                )
+            elif target_payment_ref is not None:
+                t_meta = await self.trip_repo.get_by_id(target_payment_ref.trip_id)
+                if t_meta is not None and t_meta.driver_profile_id is not None:
+                    await self.driver_repo.get_by_id_for_update(t_meta.driver_profile_id)
                 await self.trip_repo.get_by_id_for_update(target_payment_ref.trip_id)
                 locked_payment = await self.payment_repo.get_by_id_for_update(
                     target_payment_ref.id
@@ -471,6 +664,85 @@ class WebhookService:
                 locked_ev.is_retryable = False
                 locked_ev.error_description = (action.reason or "")[:500] or None
                 locked_ev.processed_at = pg_now
+            elif action.entity_type == "payout":
+                if locked_payout is None:
+                    locked_ev.processing_status = WebhookProcessingStatus.IGNORED
+                    locked_ev.error_description = "No matching RideFlow payout found."
+                    locked_ev.processed_at = pg_now
+                else:
+                    assert action.target_payout_outcome is not None
+                    p_balance = await self.earnings_repo.get_or_create_balance_for_update(
+                        locked_payout.driver_profile_id,
+                        currency=locked_payout.currency,
+                    )
+                    p_outcome, p_detail = await apply_authoritative_payout_outcome_in_tx(
+                        session=self.session,
+                        earnings_repo=self.earnings_repo,
+                        balance=p_balance,
+                        payout=locked_payout,
+                        target_status=action.target_payout_outcome,
+                        gateway_payout_id=action.gateway_payout_id,
+                        amount_paise=action.amount_paise,
+                        currency=action.currency,
+                        failure_reason=(
+                            f"Webhook {event_type}"
+                            if action.target_payout_outcome in {"failed", "reversed"}
+                            else None
+                        ),
+                        pg_now=pg_now,
+                        invalidate_submission_lease=True,
+                        invalidate_reconcile_lease=True,
+                    )
+                    if p_outcome == "conflicting":
+                        locked_ev.processing_status = WebhookProcessingStatus.FAILED
+                        locked_ev.is_retryable = False
+                        locked_ev.error_description = (p_detail or "Payout conflict")[:500]
+                    elif p_outcome in {"already_terminal", "ignored_out_of_order"}:
+                        locked_ev.processing_status = WebhookProcessingStatus.IGNORED
+                        locked_ev.error_description = p_detail[:500] if p_detail else None
+                    else:
+                        locked_ev.processing_status = WebhookProcessingStatus.PROCESSED
+                        locked_ev.error_description = None
+                    locked_ev.processed_at = pg_now
+            elif action.entity_type == "refund":
+                if locked_refund is None or locked_payment is None:
+                    locked_ev.processing_status = WebhookProcessingStatus.IGNORED
+                    locked_ev.error_description = "No matching RideFlow refund found."
+                    locked_ev.processed_at = pg_now
+                else:
+                    assert action.target_refund_outcome is not None
+                    locked_ev.payment_id = locked_payment.id
+                    locked_ev.refund_id = locked_refund.id
+                    r_outcome, r_detail = apply_authoritative_refund_outcome(
+                        payment=locked_payment,
+                        refund=locked_refund,
+                        target_status=action.target_refund_outcome,
+                        gateway_refund_id=action.gateway_refund_id,
+                        gateway_payment_id=action.gateway_payment_id,
+                        amount_paise=action.amount_paise,
+                        currency=action.currency,
+                        pg_now=pg_now,
+                        invalidate_creation_lease=True,
+                        invalidate_reconcile_lease=True,
+                    )
+                    if r_outcome == "conflicting":
+                        locked_ev.processing_status = WebhookProcessingStatus.FAILED
+                        locked_ev.is_retryable = False
+                        locked_ev.error_description = (r_detail or "Refund conflict")[:500]
+                    elif r_outcome in {"already_terminal", "ignored_out_of_order"}:
+                        locked_ev.processing_status = WebhookProcessingStatus.IGNORED
+                        locked_ev.error_description = r_detail[:500] if r_detail else None
+                    else:
+                        await self.session.flush()
+                        if locked_refund.status == RefundStatus.SUCCEEDED:
+                            from app.modules.payments.earnings import EarningsService
+
+                            await EarningsService(self.session).record_refund_reversal_in_tx(
+                                payment=locked_payment, refund=locked_refund
+                            )
+                        locked_ev.processing_status = WebhookProcessingStatus.PROCESSED
+                        locked_ev.error_description = None
+                    locked_ev.processed_at = pg_now
             elif locked_payment is None:
                 locked_ev.processing_status = WebhookProcessingStatus.IGNORED
                 locked_ev.error_description = "No matching RideFlow payment found."
@@ -500,6 +772,13 @@ class WebhookService:
                     locked_ev.processing_status = WebhookProcessingStatus.IGNORED
                     locked_ev.error_description = outcome.code
                 else:
+                    await self.session.flush()
+                    if locked_payment.status == PaymentStatus.CAPTURED:
+                        from app.modules.payments.earnings import EarningsService
+
+                        await EarningsService(self.session).record_trip_earning_in_tx(
+                            trip_id=locked_payment.trip_id
+                        )
                     locked_ev.processing_status = WebhookProcessingStatus.PROCESSED
                     locked_ev.error_description = None
                 locked_ev.processed_at = pg_now

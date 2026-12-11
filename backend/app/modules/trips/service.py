@@ -638,6 +638,11 @@ class TripService:
                 ride=ride,
                 finalized_at=now,
             )
+            from app.modules.payments.earnings import EarningsService
+
+            await EarningsService(self.session).record_trip_earning_in_tx(
+                trip_id=trip.id
+            )
             await self.session.refresh(trip)
 
         logger.info(
@@ -717,11 +722,24 @@ class TripService:
                     f"Trip in '{trip.status.value}' state cannot be cancelled."
                 )
 
+            status_at_cancel = trip.status
             reason = payload.cancellation_reason
             await self.trip_repo.mark_cancelled(
                 trip,
                 cancelled_at=now,
                 cancellation_reason=reason,
+            )
+
+            from app.modules.fares.cancellation import CancellationChargeService
+
+            await CancellationChargeService(self.session).compute_and_persist_charge(
+                trip=trip,
+                ride_type=ride.ride_type,
+                trip_status_at_cancel=status_at_cancel,
+                cancelled_by_user_id=current_user.id,
+                cancelled_by_role=current_user.role,
+                cancelled_at=now,
+                cascade=False,
             )
 
             if dispatch.status in (DispatchStatus.SEARCHING, DispatchStatus.MATCHED):
@@ -805,11 +823,26 @@ async def cancel_active_trip_for_cascade(
     ):
         return None
 
+    status_at_cancel = trip.status
     await trip_repo.mark_cancelled(
         trip,
         cancelled_at=cancelled_at,
         cancellation_reason=reason,
     )
+
+    ride_for_charge = await RideRepository(session).get_by_id(trip.ride_request_id)
+    if ride_for_charge is not None:
+        from app.modules.fares.cancellation import CancellationChargeService
+
+        await CancellationChargeService(session).compute_and_persist_charge(
+            trip=trip,
+            ride_type=ride_for_charge.ride_type,
+            trip_status_at_cancel=status_at_cancel,
+            cancelled_by_user_id=trip.passenger_id,
+            cancelled_by_role=UserRole.ADMIN,
+            cancelled_at=cancelled_at,
+            cascade=True,
+        )
 
     if driver_profile is not None:
         if force_driver_offline:

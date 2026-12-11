@@ -10,12 +10,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.payments.models import (
     ACTIVE_OR_CAPTURED_PAYMENT_STATUSES,
+    CancellationCharge,
+    DriverBalance,
+    DriverLedgerEntry,
+    DriverPayout,
+    DriverPayoutAttempt,
+    DriverPayoutMethod,
+    LedgerEntryType,
     Payment,
     PaymentAttempt,
     PaymentAttemptStatus,
     PaymentMethod,
     PaymentProvider,
     PaymentStatus,
+    PayoutStatus,
+    Refund,
+    RefundAttempt,
+    RefundStatus,
     WebhookEvent,
     WebhookProcessingStatus,
 )
@@ -274,6 +285,588 @@ class PaymentRepository:
             .where(Payment.trip_id == trip_id)
             .order_by(Payment.created_at.desc())
             .limit(1)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+
+class EarningsRepository:
+    """Data-access layer for `DriverBalance` and `DriverLedgerEntry` (append-only)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def get_balance(self, driver_profile_id: uuid.UUID) -> DriverBalance | None:
+        """Fetch `DriverBalance` by `driver_profile_id`."""
+        stmt = (
+            select(DriverBalance)
+            .where(DriverBalance.driver_profile_id == driver_profile_id)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_or_create_balance_for_update(
+        self,
+        driver_profile_id: uuid.UUID,
+        *,
+        currency: str = "INR",
+    ) -> DriverBalance:
+        """
+        Lock and return `DriverBalance` for `driver_profile_id`, creating it
+        safely inside a SAVEPOINT if it does not yet exist.
+        Caller should already hold `DriverProfile (FOR UPDATE)`.
+        """
+        stmt = (
+            select(DriverBalance)
+            .where(DriverBalance.driver_profile_id == driver_profile_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        bal = (await self.session.execute(stmt)).scalar_one_or_none()
+        if bal is not None:
+            return bal
+
+        bal = DriverBalance(
+            driver_profile_id=driver_profile_id,
+            currency=currency,
+        )
+        try:
+            async with self.session.begin_nested():
+                self.session.add(bal)
+                await self.session.flush()
+            return bal
+        except Exception:
+            locked = (await self.session.execute(stmt)).scalar_one()
+            return locked
+
+    async def create_ledger_entry(self, entry: DriverLedgerEntry) -> DriverLedgerEntry:
+        """Append and flush a new immutable `DriverLedgerEntry`."""
+        self.session.add(entry)
+        await self.session.flush()
+        return entry
+
+    async def get_ledger_entry_by_idempotency(
+        self, idempotency_key: str
+    ) -> DriverLedgerEntry | None:
+        """Fetch a `DriverLedgerEntry` by its unique `idempotency_key`."""
+        stmt = (
+            select(DriverLedgerEntry)
+            .where(DriverLedgerEntry.idempotency_key == idempotency_key)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_trip_earning_entry(
+        self, trip_id: uuid.UUID
+    ) -> DriverLedgerEntry | None:
+        """Fetch the original earning/cash-commission entry for `trip_id`."""
+        stmt = (
+            select(DriverLedgerEntry)
+            .where(
+                DriverLedgerEntry.trip_id == trip_id,
+                DriverLedgerEntry.entry_type.in_(
+                    (
+                        LedgerEntryType.TRIP_EARNING_CREDIT,
+                        LedgerEntryType.CASH_COMMISSION_DEBIT,
+                    )
+                ),
+            )
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def sum_refund_adjustments_for_payment(
+        self, payment_id: uuid.UUID
+    ) -> int:
+        """
+        Return cumulative absolute paise already reversed/credited for `payment_id`
+        across `REFUND_REVERSAL_DEBIT` and `CASH_REFUND_CREDIT`.
+        """
+        stmt = select(
+            func.coalesce(func.sum(func.abs(DriverLedgerEntry.amount_paise)), 0)
+        ).where(
+            DriverLedgerEntry.payment_id == payment_id,
+            DriverLedgerEntry.entry_type.in_(
+                (
+                    LedgerEntryType.REFUND_REVERSAL_DEBIT,
+                    LedgerEntryType.CASH_REFUND_CREDIT,
+                )
+            ),
+        )
+        return int((await self.session.execute(stmt)).scalar_one())
+
+    async def list_ledger_entries(
+        self,
+        driver_profile_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[DriverLedgerEntry]:
+        """List `DriverLedgerEntry` rows for `driver_profile_id` newest-first."""
+        stmt = (
+            select(DriverLedgerEntry)
+            .where(DriverLedgerEntry.driver_profile_id == driver_profile_id)
+            .order_by(DriverLedgerEntry.created_at.desc(), DriverLedgerEntry.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_all_ledger_entries_for_driver(
+        self, driver_profile_id: uuid.UUID
+    ) -> list[DriverLedgerEntry]:
+        """Fetch all `DriverLedgerEntry` rows for `driver_profile_id` (reconciliation)."""
+        stmt = (
+            select(DriverLedgerEntry)
+            .where(DriverLedgerEntry.driver_profile_id == driver_profile_id)
+            .order_by(DriverLedgerEntry.created_at.asc())
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_payouts_for_driver(
+        self, driver_profile_id: uuid.UUID
+    ) -> list[DriverPayout]:
+        """Fetch all `DriverPayout` rows for `driver_profile_id` (reconciliation)."""
+        stmt = (
+            select(DriverPayout)
+            .where(DriverPayout.driver_profile_id == driver_profile_id)
+            .order_by(DriverPayout.created_at.asc())
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+
+class PayoutRepository:
+    """Data-access layer for `DriverPayoutMethod`, `DriverPayout`, and `DriverPayoutAttempt`."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create_method(self, method: DriverPayoutMethod) -> DriverPayoutMethod:
+        self.session.add(method)
+        await self.session.flush()
+        return method
+
+    async def get_method_by_id(
+        self, method_id: uuid.UUID
+    ) -> DriverPayoutMethod | None:
+        stmt = (
+            select(DriverPayoutMethod)
+            .where(DriverPayoutMethod.id == method_id)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_method_by_id_for_update(
+        self, method_id: uuid.UUID
+    ) -> DriverPayoutMethod | None:
+        stmt = (
+            select(DriverPayoutMethod)
+            .where(DriverPayoutMethod.id == method_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def list_methods_for_driver(
+        self, driver_profile_id: uuid.UUID, *, include_inactive: bool = False
+    ) -> list[DriverPayoutMethod]:
+        stmt = select(DriverPayoutMethod).where(
+            DriverPayoutMethod.driver_profile_id == driver_profile_id
+        )
+        if not include_inactive:
+            stmt = stmt.where(DriverPayoutMethod.is_active.is_(True))
+        stmt = stmt.order_by(
+            DriverPayoutMethod.is_primary.desc(),
+            DriverPayoutMethod.created_at.desc(),
+        ).execution_options(populate_existing=True)
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def clear_primary_methods_for_driver(
+        self, driver_profile_id: uuid.UUID
+    ) -> None:
+        stmt = (
+            select(DriverPayoutMethod)
+            .where(
+                DriverPayoutMethod.driver_profile_id == driver_profile_id,
+                DriverPayoutMethod.is_primary.is_(True),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        rows = list((await self.session.execute(stmt)).scalars().all())
+        for row in rows:
+            row.is_primary = False
+        await self.session.flush()
+
+    async def create_payout(self, payout: DriverPayout) -> DriverPayout:
+        self.session.add(payout)
+        await self.session.flush()
+        return payout
+
+    async def create_attempt(
+        self, attempt: DriverPayoutAttempt
+    ) -> DriverPayoutAttempt:
+        self.session.add(attempt)
+        await self.session.flush()
+        return attempt
+
+    async def get_payout_by_id(self, payout_id: uuid.UUID) -> DriverPayout | None:
+        stmt = (
+            select(DriverPayout)
+            .where(DriverPayout.id == payout_id)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_payout_by_id_for_update(
+        self, payout_id: uuid.UUID
+    ) -> DriverPayout | None:
+        stmt = (
+            select(DriverPayout)
+            .where(DriverPayout.id == payout_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_by_gateway_payout_id(
+        self, gateway_payout_id: str
+    ) -> DriverPayout | None:
+        stmt = (
+            select(DriverPayout)
+            .where(DriverPayout.gateway_payout_id == gateway_payout_id)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_by_driver_idempotency(
+        self, driver_profile_id: uuid.UUID, idempotency_key: str
+    ) -> DriverPayout | None:
+        stmt = (
+            select(DriverPayout)
+            .where(
+                DriverPayout.driver_profile_id == driver_profile_id,
+                DriverPayout.idempotency_key == idempotency_key,
+            )
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def has_active_payout_for_method(
+        self, payout_method_id: uuid.UUID
+    ) -> bool:
+        stmt = select(DriverPayout.id).where(
+            DriverPayout.payout_method_id == payout_method_id,
+            DriverPayout.status.in_(
+                (
+                    PayoutStatus.PENDING,
+                    PayoutStatus.APPROVED,
+                    PayoutStatus.PROCESSING,
+                )
+            ),
+        ).limit(1)
+        return (await self.session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def list_payouts_for_driver_paginated(
+        self,
+        driver_profile_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[DriverPayout]:
+        stmt = (
+            select(DriverPayout)
+            .where(DriverPayout.driver_profile_id == driver_profile_id)
+            .order_by(DriverPayout.created_at.desc(), DriverPayout.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_pending_payouts(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> list[DriverPayout]:
+        stmt = (
+            select(DriverPayout)
+            .where(DriverPayout.status == PayoutStatus.PENDING)
+            .order_by(DriverPayout.created_at.asc())
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_attempts_for_payout(
+        self, payout_id: uuid.UUID
+    ) -> list[DriverPayoutAttempt]:
+        stmt = (
+            select(DriverPayoutAttempt)
+            .where(DriverPayoutAttempt.payout_id == payout_id)
+            .order_by(DriverPayoutAttempt.attempt_number.asc())
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def claim_due_reconciliation_payouts(
+        self,
+        *,
+        min_age_seconds: int,
+        uncertain_cooldown_seconds: int,
+        max_attempts: int,
+        batch_size: int,
+        lease_ttl_seconds: int,
+        pg_now: datetime,
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """
+        Atomically claim eligible `APPROVED`/`PROCESSING` payouts using
+        `FOR UPDATE SKIP LOCKED` and return `[(payout_id, reconcile_lease_token)]`.
+        """
+        min_created_cutoff = pg_now - timedelta(seconds=min_age_seconds)
+        cooldown_cutoff = pg_now - timedelta(seconds=uncertain_cooldown_seconds)
+
+        stmt = (
+            select(DriverPayout)
+            .where(
+                DriverPayout.status.in_(
+                    (PayoutStatus.APPROVED, PayoutStatus.PROCESSING)
+                ),
+                DriverPayout.gateway_submission_started_at.is_not(None),
+                DriverPayout.manual_review_required.is_(False),
+                DriverPayout.created_at <= min_created_cutoff,
+                DriverPayout.reconcile_attempts < max_attempts,
+                or_(
+                    DriverPayout.next_reconcile_at.is_(None),
+                    DriverPayout.next_reconcile_at <= pg_now,
+                ),
+                or_(
+                    DriverPayout.reconcile_lease_expires_at.is_(None),
+                    DriverPayout.reconcile_lease_expires_at <= pg_now,
+                ),
+                or_(
+                    DriverPayout.submission_lease_expires_at.is_(None),
+                    DriverPayout.submission_lease_expires_at <= pg_now,
+                ),
+            )
+            .order_by(DriverPayout.created_at.asc())
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        candidates = list((await self.session.execute(stmt)).scalars().all())
+        claimed: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+        for payout in candidates:
+            if payout.gateway_payout_id is None:
+                attempts = await self.list_attempts_for_payout(payout.id)
+                if attempts and attempts[-1].created_at > cooldown_cutoff:
+                    continue
+
+            lease_token = uuid.uuid4()
+            payout.reconcile_lease_token = lease_token
+            payout.reconcile_lease_expires_at = pg_now + timedelta(
+                seconds=lease_ttl_seconds
+            )
+            claimed.append((payout.id, lease_token))
+
+        return claimed
+
+
+class RefundRepository:
+    """Data-access layer for `Refund` and `RefundAttempt` entities."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create_refund(self, refund: Refund) -> Refund:
+        """Persist and flush a new `Refund`."""
+        self.session.add(refund)
+        await self.session.flush()
+        return refund
+
+    async def create_attempt(self, attempt: RefundAttempt) -> RefundAttempt:
+        """Persist and flush an append-only `RefundAttempt`."""
+        self.session.add(attempt)
+        await self.session.flush()
+        return attempt
+
+    async def get_by_id(self, refund_id: uuid.UUID) -> Refund | None:
+        """Fetch a `Refund` by primary key."""
+        stmt = select(Refund).where(Refund.id == refund_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_by_id_for_update(self, refund_id: uuid.UUID) -> Refund | None:
+        """Lock and fetch a `Refund` by primary key."""
+        stmt = (
+            select(Refund)
+            .where(Refund.id == refund_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_by_gateway_refund_id(self, gateway_refund_id: str) -> Refund | None:
+        """Fetch a `Refund` by `gateway_refund_id`."""
+        stmt = select(Refund).where(Refund.gateway_refund_id == gateway_refund_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_by_actor_idempotency(
+        self, actor_user_id: uuid.UUID, idempotency_key: str
+    ) -> Refund | None:
+        """Fetch a `Refund` by `(initiated_by_user_id, idempotency_key)`."""
+        stmt = (
+            select(Refund)
+            .where(
+                Refund.initiated_by_user_id == actor_user_id,
+                Refund.idempotency_key == idempotency_key,
+            )
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def list_for_payment(
+        self,
+        payment_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[Refund]:
+        """List `Refund` records for `payment_id` ordered newest-first with pagination."""
+        stmt = (
+            select(Refund)
+            .where(Refund.payment_id == payment_id)
+            .order_by(Refund.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_attempts_for_refund(
+        self, refund_id: uuid.UUID
+    ) -> list[RefundAttempt]:
+        """Fetch all `RefundAttempt` rows for `refund_id` ordered by `attempt_number`."""
+        stmt = (
+            select(RefundAttempt)
+            .where(RefundAttempt.refund_id == refund_id)
+            .order_by(RefundAttempt.attempt_number.asc())
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def sum_reserved_paise_for_payment(self, payment_id: uuid.UUID) -> int:
+        """
+        Compute total reserved/refunded amount in paise across PENDING, PROCESSING,
+        and SUCCEEDED refunds for `payment_id`. Must be called with Payment locked FOR UPDATE.
+        """
+        stmt = select(func.coalesce(func.sum(Refund.amount_paise), 0)).where(
+            Refund.payment_id == payment_id,
+            Refund.status.in_(
+                (
+                    RefundStatus.PENDING,
+                    RefundStatus.PROCESSING,
+                    RefundStatus.SUCCEEDED,
+                )
+            ),
+        )
+        val = (await self.session.execute(stmt)).scalar_one()
+        return int(val)
+
+    async def claim_due_reconciliation_refunds(
+        self,
+        *,
+        min_age_seconds: int,
+        uncertain_cooldown_seconds: int,
+        max_attempts: int,
+        batch_size: int,
+        lease_ttl_seconds: int,
+        pg_now: datetime,
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """
+        Atomically claim eligible `PENDING`/`PROCESSING` online refunds using
+        `FOR UPDATE SKIP LOCKED` and return `[(refund_id, reconcile_lease_token)]`.
+        Skips refunds with active creation leases or within uncertain lookup cooldown.
+        """
+        min_created_cutoff = pg_now - timedelta(seconds=min_age_seconds)
+        cooldown_cutoff = pg_now - timedelta(seconds=uncertain_cooldown_seconds)
+
+        stmt = (
+            select(Refund)
+            .where(
+                Refund.method == PaymentMethod.ONLINE_GATEWAY,
+                Refund.status.in_((RefundStatus.PENDING, RefundStatus.PROCESSING)),
+                Refund.manual_review_required.is_(False),
+                Refund.created_at <= min_created_cutoff,
+                Refund.reconcile_attempts < max_attempts,
+                or_(
+                    Refund.next_reconcile_at.is_(None),
+                    Refund.next_reconcile_at <= pg_now,
+                ),
+                or_(
+                    Refund.reconcile_lease_expires_at.is_(None),
+                    Refund.reconcile_lease_expires_at <= pg_now,
+                ),
+                or_(
+                    Refund.creation_lease_expires_at.is_(None),
+                    Refund.creation_lease_expires_at <= pg_now,
+                ),
+            )
+            .order_by(Refund.created_at.asc())
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        candidates = list((await self.session.execute(stmt)).scalars().all())
+        claimed: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+        for refund in candidates:
+            if refund.gateway_refund_id is None:
+                attempts = await self.list_attempts_for_refund(refund.id)
+                if attempts and attempts[-1].created_at > cooldown_cutoff:
+                    continue
+
+            lease_token = uuid.uuid4()
+            refund.reconcile_lease_token = lease_token
+            refund.reconcile_lease_expires_at = pg_now + timedelta(
+                seconds=lease_ttl_seconds
+            )
+            claimed.append((refund.id, lease_token))
+
+        return claimed
+
+
+class CancellationChargeRepository:
+    """Data-access layer for `CancellationCharge` entities."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create_charge(self, charge: CancellationCharge) -> CancellationCharge:
+        """Persist and flush a new `CancellationCharge`."""
+        self.session.add(charge)
+        await self.session.flush()
+        return charge
+
+    async def get_by_trip_id(self, trip_id: uuid.UUID) -> CancellationCharge | None:
+        """Fetch the `CancellationCharge` for `trip_id`, if any."""
+        stmt = (
+            select(CancellationCharge)
+            .where(CancellationCharge.trip_id == trip_id)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_by_trip_id_for_update(
+        self, trip_id: uuid.UUID
+    ) -> CancellationCharge | None:
+        """Lock and fetch the `CancellationCharge` for `trip_id`, if any."""
+        stmt = (
+            select(CancellationCharge)
+            .where(CancellationCharge.trip_id == trip_id)
+            .with_for_update()
             .execution_options(populate_existing=True)
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()

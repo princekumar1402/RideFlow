@@ -1,0 +1,1013 @@
+"""
+RideFlow — Driver Payout Service & At-Most-Once Submission Orchestration
+(Milestone 10, Phase 5C)
+
+Enforces:
+- Canonical lock ordering: DriverProfile -> DriverPayout -> DriverBalance -> DriverLedgerEntry
+- Atomic `PAYOUT_RESERVE_DEBIT` on request and idempotent `PAYOUT_RELEASE_CREDIT` on failure/cancel/reversal
+- Write-once durable submission marker `gateway_submission_started_at` committed in Tx 1
+  before calling `PayoutGateway.create_payout`
+- PostgreSQL `CURRENT_TIMESTAMP` lease-expiry fencing in Tx 2
+- Strict driver ownership and ADMIN-only approval/verification
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+import logging
+from typing import Literal
+import uuid
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.modules.drivers.repository import DriverRepository
+from app.modules.payments.gateway import (
+    GatewayRejectedError,
+    GatewayUncertainOutcomeError,
+)
+from app.modules.payments.models import (
+    DriverBalance,
+    DriverLedgerEntry,
+    DriverPayout,
+    DriverPayoutAttempt,
+    DriverPayoutMethod,
+    LedgerEntryType,
+    PaymentAttemptStatus,
+    PayoutMethodVerificationStatus,
+    PayoutProvider,
+    PayoutStatus,
+    compute_driver_balance_snapshot,
+)
+from app.modules.payments.payout_gateway import (
+    GatewayPayoutResult,
+    PayoutGateway,
+    get_payout_gateway,
+)
+from app.modules.payments.repository import (
+    EarningsRepository,
+    PaymentRepository,
+    PayoutRepository,
+)
+from app.modules.payments.schemas import (
+    DriverPayoutMethodRead,
+    DriverPayoutRead,
+    PayoutCancelRequest,
+    PayoutCreateRequest,
+    PayoutMethodCreateRequest,
+    PayoutMethodVerifyRequest,
+)
+from app.modules.payments.service import (
+    PaymentError,
+    PaymentGatewayRejectedError,
+    PaymentGatewayUncertainError,
+    PaymentNotFoundError,
+    PaymentStateConflictError,
+    PaymentValidationError,
+    UnauthorizedPaymentAccessError,
+)
+from app.modules.users.models import User, UserRole
+
+logger = logging.getLogger(__name__)
+
+
+class PayoutLeaseError(PaymentError):
+    """Raised when a payout submission or reconciliation lease is expired or superseded."""
+
+
+def build_payout_reference(payout_id: uuid.UUID) -> str:
+    """Deterministic RideFlow reference sent to external payout providers."""
+    return f"rf_payout_{payout_id.hex}"
+
+
+async def _append_payout_ledger_entry_and_sync_balance(
+    *,
+    session: AsyncSession,
+    earnings_repo: EarningsRepository,
+    balance: DriverBalance,
+    entry: DriverLedgerEntry,
+    reserved_delta: int = 0,
+    settled_delta: int = 0,
+) -> bool:
+    """
+    Append `PAYOUT_RESERVE_DEBIT` or `PAYOUT_RELEASE_CREDIT` idempotently and
+    update `DriverBalance` atomically. Returns True if newly inserted.
+    """
+    existing = await earnings_repo.get_ledger_entry_by_idempotency(
+        entry.idempotency_key
+    )
+    if existing is not None:
+        return False
+    try:
+        async with session.begin_nested():
+            await earnings_repo.create_ledger_entry(entry)
+    except IntegrityError:
+        return False
+
+    balance.available_balance_paise += entry.amount_paise
+    balance.reserved_payout_paise += reserved_delta
+    balance.settled_payout_paise += settled_delta
+    await session.flush()
+    return True
+
+
+async def apply_authoritative_payout_outcome_in_tx(
+    *,
+    session: AsyncSession,
+    earnings_repo: EarningsRepository,
+    balance: DriverBalance,
+    payout: DriverPayout,
+    target_status: Literal["processing", "paid", "failed", "reversed"],
+    gateway_payout_id: str | None,
+    amount_paise: int | None,
+    currency: str | None,
+    failure_reason: str | None,
+    pg_now: datetime,
+    invalidate_submission_lease: bool = True,
+    invalidate_reconcile_lease: bool = True,
+) -> tuple[
+    Literal["applied", "already_terminal", "ignored_out_of_order", "conflicting"],
+    str | None,
+]:
+    """
+    Shared authoritative state-transition & ledger-settlement helper for `DriverPayout`.
+    Caller MUST hold `DriverProfile -> DriverPayout -> DriverBalance (FOR UPDATE)`.
+    Never resets `gateway_submission_started_at`.
+    """
+    if amount_paise is not None and amount_paise != payout.amount_paise:
+        payout.manual_review_required = True
+        return (
+            "conflicting",
+            f"Gateway payout amount mismatch ({amount_paise} != {payout.amount_paise}).",
+        )
+    if currency is not None and currency.upper() != payout.currency.upper():
+        payout.manual_review_required = True
+        return (
+            "conflicting",
+            f"Gateway payout currency mismatch ('{currency}' != '{payout.currency}').",
+        )
+    if (
+        gateway_payout_id is not None
+        and payout.gateway_payout_id is not None
+        and gateway_payout_id != payout.gateway_payout_id
+    ):
+        payout.manual_review_required = True
+        return (
+            "conflicting",
+            f"Conflicting gateway_payout_id ('{gateway_payout_id}' != '{payout.gateway_payout_id}').",
+        )
+
+    if payout.status in {
+        PayoutStatus.FAILED,
+        PayoutStatus.REVERSED,
+        PayoutStatus.CANCELLED,
+    }:
+        return (
+            "ignored_out_of_order",
+            f"Payout is already terminal in '{payout.status.value}' state.",
+        )
+
+    if payout.status == PayoutStatus.PENDING or payout.gateway_submission_started_at is None:
+        return (
+            "ignored_out_of_order",
+            f"Payout has not started external gateway submission (status='{payout.status.value}').",
+        )
+
+    if payout.status == PayoutStatus.PAID:
+        if target_status == "paid":
+            return "already_terminal", "Payout is already PAID."
+        if target_status == "reversed":
+            payout.transition_to(PayoutStatus.REVERSED)
+            payout.reversed_at = pg_now
+            payout.failure_reason = failure_reason or "Payout reversed by gateway."
+            if invalidate_reconcile_lease:
+                payout.reconcile_lease_token = None
+                payout.reconcile_lease_expires_at = None
+            await _append_payout_ledger_entry_and_sync_balance(
+                session=session,
+                earnings_repo=earnings_repo,
+                balance=balance,
+                entry=DriverLedgerEntry(
+                    driver_profile_id=payout.driver_profile_id,
+                    entry_type=LedgerEntryType.PAYOUT_RELEASE_CREDIT,
+                    amount_paise=payout.amount_paise,
+                    currency=payout.currency,
+                    idempotency_key=f"payout_rel:payout:{payout.id}",
+                    payout_id=payout.id,
+                    description=f"Release credit for reversed payout {payout.id}",
+                ),
+                settled_delta=-payout.amount_paise,
+            )
+            return "applied", None
+        return (
+            "ignored_out_of_order",
+            f"Cannot transition PAID payout to '{target_status}'.",
+        )
+
+    # payout.status in {PENDING, APPROVED, PROCESSING}
+    if target_status == "processing":
+        if gateway_payout_id is not None and payout.gateway_payout_id is None:
+            payout.gateway_payout_id = gateway_payout_id
+        if payout.status == PayoutStatus.APPROVED:
+            payout.transition_to(PayoutStatus.PROCESSING)
+        if invalidate_reconcile_lease:
+            payout.reconcile_lease_token = None
+            payout.reconcile_lease_expires_at = None
+        return "applied", None
+
+    if target_status == "paid":
+        if gateway_payout_id is not None and payout.gateway_payout_id is None:
+            payout.gateway_payout_id = gateway_payout_id
+        if payout.status == PayoutStatus.APPROVED:
+            payout.transition_to(PayoutStatus.PROCESSING)
+        payout.transition_to(PayoutStatus.PAID)
+        payout.paid_at = pg_now
+        payout.next_reconcile_at = None
+        if invalidate_submission_lease:
+            payout.submission_lease_token = None
+            payout.submission_lease_expires_at = None
+        if invalidate_reconcile_lease:
+            payout.reconcile_lease_token = None
+            payout.reconcile_lease_expires_at = None
+        # Reservation stays permanently deducted from available_balance_paise;
+        # move reserved -> settled atomically once.
+        balance.reserved_payout_paise -= payout.amount_paise
+        balance.settled_payout_paise += payout.amount_paise
+        await session.flush()
+        return "applied", None
+
+    # target_status in {"failed", "reversed"} from PENDING/APPROVED/PROCESSING
+    if gateway_payout_id is not None and payout.gateway_payout_id is None:
+        payout.gateway_payout_id = gateway_payout_id
+    if target_status == "reversed":
+        if payout.status == PayoutStatus.APPROVED:
+            payout.transition_to(PayoutStatus.PROCESSING)
+        payout.transition_to(PayoutStatus.REVERSED)
+        payout.reversed_at = pg_now
+    else:
+        payout.transition_to(PayoutStatus.FAILED)
+        payout.failed_at = pg_now
+    payout.failure_reason = failure_reason
+    payout.next_reconcile_at = None
+    if invalidate_submission_lease:
+        payout.submission_lease_token = None
+        payout.submission_lease_expires_at = None
+    if invalidate_reconcile_lease:
+        payout.reconcile_lease_token = None
+        payout.reconcile_lease_expires_at = None
+
+    await _append_payout_ledger_entry_and_sync_balance(
+        session=session,
+        earnings_repo=earnings_repo,
+        balance=balance,
+        entry=DriverLedgerEntry(
+            driver_profile_id=payout.driver_profile_id,
+            entry_type=LedgerEntryType.PAYOUT_RELEASE_CREDIT,
+            amount_paise=payout.amount_paise,
+            currency=payout.currency,
+            idempotency_key=f"payout_rel:payout:{payout.id}",
+            payout_id=payout.id,
+            description=f"Release reservation for {target_status} payout {payout.id}",
+        ),
+        reserved_delta=-payout.amount_paise,
+    )
+    return "applied", None
+
+
+class PayoutService:
+    """Orchestrates payout methods, payout reservations, approvals, and at-most-once submission."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        gateway: PayoutGateway | None = None,
+    ) -> None:
+        self.session = session
+        self._gateway = gateway
+        self.driver_repo = DriverRepository(session)
+        self.earnings_repo = EarningsRepository(session)
+        self.payment_repo = PaymentRepository(session)
+        self.payout_repo = PayoutRepository(session)
+
+    @property
+    def gateway(self) -> PayoutGateway:
+        if self._gateway is None:
+            self._gateway = get_payout_gateway()
+        return self._gateway
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[None]:
+        try:
+            yield
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    @staticmethod
+    def _validate_idempotency_key(idempotency_key: str) -> str:
+        cleaned = (idempotency_key or "").strip()
+        if not cleaned or len(cleaned) > 128:
+            raise PaymentValidationError(
+                "Idempotency-Key header is required and must be 1..128 characters."
+            )
+        return cleaned
+
+    @staticmethod
+    def _submission_lease_ttl() -> timedelta:
+        return timedelta(
+            seconds=(
+                settings.PAYMENT_GATEWAY_CONNECT_TIMEOUT_SECONDS
+                + settings.PAYMENT_GATEWAY_READ_TIMEOUT_SECONDS
+                + 5.0
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # Payout Methods (Driver & Admin Verification)
+    # ------------------------------------------------------------------
+    async def add_payout_method(
+        self,
+        *,
+        current_user: User,
+        payload: PayoutMethodCreateRequest,
+    ) -> DriverPayoutMethodRead:
+        if current_user.role != UserRole.DRIVER:
+            raise UnauthorizedPaymentAccessError("Driver role required.")
+        profile_meta = await self.driver_repo.get_by_user_id(current_user.id)
+        if profile_meta is None:
+            raise PaymentNotFoundError("Driver profile not found.")
+
+        provider_val = (
+            PayoutProvider.FAKE
+            if (settings.PAYOUT_PROVIDER or "disabled") == "fake"
+            else PayoutProvider.BANK_TRANSFER
+        )
+        async with self._transaction():
+            profile = await self.driver_repo.get_by_id_for_update(profile_meta.id)
+            assert profile is not None
+            if payload.is_primary:
+                await self.payout_repo.clear_primary_methods_for_driver(profile.id)
+
+            token = (
+                f"fa_fake_{uuid.uuid4().hex[:14]}"
+                if provider_val == PayoutProvider.FAKE
+                else None
+            )
+            method = DriverPayoutMethod(
+                driver_profile_id=profile.id,
+                method_type=payload.method_type,
+                provider=provider_val,
+                masked_account=payload.masked_account,
+                account_holder_name=payload.account_holder_name,
+                provider_fund_account_token=token,
+                verification_status=PayoutMethodVerificationStatus.PENDING,
+                is_primary=payload.is_primary,
+                is_active=True,
+            )
+            await self.payout_repo.create_method(method)
+            await self.session.refresh(method)
+            return DriverPayoutMethodRead.model_validate(method)
+
+    async def list_payout_methods(
+        self, *, current_user: User
+    ) -> list[DriverPayoutMethodRead]:
+        if current_user.role != UserRole.DRIVER:
+            raise UnauthorizedPaymentAccessError("Driver role required.")
+        profile = await self.driver_repo.get_by_user_id(current_user.id)
+        if profile is None:
+            raise PaymentNotFoundError("Driver profile not found.")
+        rows = await self.payout_repo.list_methods_for_driver(profile.id)
+        return [DriverPayoutMethodRead.model_validate(r) for r in rows]
+
+    async def set_primary_payout_method(
+        self, *, current_user: User, method_id: uuid.UUID
+    ) -> DriverPayoutMethodRead:
+        if current_user.role != UserRole.DRIVER:
+            raise UnauthorizedPaymentAccessError("Driver role required.")
+        profile_meta = await self.driver_repo.get_by_user_id(current_user.id)
+        if profile_meta is None:
+            raise PaymentNotFoundError("Driver profile not found.")
+
+        async with self._transaction():
+            profile = await self.driver_repo.get_by_id_for_update(profile_meta.id)
+            assert profile is not None
+            method = await self.payout_repo.get_method_by_id_for_update(method_id)
+            if method is None:
+                raise PaymentNotFoundError("Payout method not found.")
+            if method.driver_profile_id != profile.id:
+                raise UnauthorizedPaymentAccessError(
+                    "Not authorized to modify this payout method."
+                )
+            if not method.is_active:
+                raise PaymentStateConflictError(
+                    "Cannot set an inactive payout method as primary."
+                )
+            await self.payout_repo.clear_primary_methods_for_driver(profile.id)
+            method.is_primary = True
+            await self.session.flush()
+            await self.session.refresh(method)
+            return DriverPayoutMethodRead.model_validate(method)
+
+    async def deactivate_payout_method(
+        self, *, current_user: User, method_id: uuid.UUID
+    ) -> DriverPayoutMethodRead:
+        if current_user.role != UserRole.DRIVER:
+            raise UnauthorizedPaymentAccessError("Driver role required.")
+        profile_meta = await self.driver_repo.get_by_user_id(current_user.id)
+        if profile_meta is None:
+            raise PaymentNotFoundError("Driver profile not found.")
+
+        async with self._transaction():
+            profile = await self.driver_repo.get_by_id_for_update(profile_meta.id)
+            assert profile is not None
+            method = await self.payout_repo.get_method_by_id_for_update(method_id)
+            if method is None:
+                raise PaymentNotFoundError("Payout method not found.")
+            if method.driver_profile_id != profile.id:
+                raise UnauthorizedPaymentAccessError(
+                    "Not authorized to deactivate this payout method."
+                )
+            if await self.payout_repo.has_active_payout_for_method(method.id):
+                raise PaymentStateConflictError(
+                    "Cannot deactivate payout method with active pending/processing payouts."
+                )
+            method.is_active = False
+            method.is_primary = False
+            await self.session.flush()
+            await self.session.refresh(method)
+            return DriverPayoutMethodRead.model_validate(method)
+
+    async def admin_verify_payout_method(
+        self,
+        *,
+        current_user: User,
+        method_id: uuid.UUID,
+        payload: PayoutMethodVerifyRequest,
+    ) -> DriverPayoutMethodRead:
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        async with self._transaction():
+            method = await self.payout_repo.get_method_by_id_for_update(method_id)
+            if method is None:
+                raise PaymentNotFoundError("Payout method not found.")
+            if not method.is_active:
+                raise PaymentStateConflictError(
+                    "Cannot verify an inactive payout method."
+                )
+            method.verification_status = payload.status
+            await self.session.flush()
+            await self.session.refresh(method)
+            return DriverPayoutMethodRead.model_validate(method)
+
+    # ------------------------------------------------------------------
+    # Payout Request & Atomic Reservation
+    # ------------------------------------------------------------------
+    async def request_payout(
+        self,
+        *,
+        current_user: User,
+        idempotency_key: str,
+        payload: PayoutCreateRequest,
+    ) -> tuple[DriverPayoutRead, bool]:
+        if current_user.role != UserRole.DRIVER:
+            raise UnauthorizedPaymentAccessError("Driver role required.")
+        idem_key = self._validate_idempotency_key(idempotency_key)
+        profile_meta = await self.driver_repo.get_by_user_id(current_user.id)
+        if profile_meta is None:
+            raise PaymentNotFoundError("Driver profile not found.")
+
+        async with self._transaction():
+            profile = await self.driver_repo.get_by_id_for_update(profile_meta.id)
+            assert profile is not None
+            balance = await self.earnings_repo.get_or_create_balance_for_update(
+                profile.id, currency=settings.PAYOUT_CURRENCY
+            )
+
+            existing = await self.payout_repo.get_by_driver_idempotency(
+                profile.id, idem_key
+            )
+            if existing is not None:
+                if existing.amount_paise != payload.amount_paise:
+                    raise PaymentStateConflictError(
+                        "Idempotency-Key reused with a different payout amount."
+                    )
+                if (
+                    payload.payout_method_id is not None
+                    and existing.payout_method_id != payload.payout_method_id
+                ):
+                    raise PaymentStateConflictError(
+                        "Idempotency-Key reused with a different payout method."
+                    )
+                return DriverPayoutRead.model_validate(existing), False
+
+            if payload.amount_paise < settings.PAYOUT_MIN_AMOUNT_PAISE:
+                raise PaymentValidationError(
+                    f"Minimum payout amount is {settings.PAYOUT_MIN_AMOUNT_PAISE} paise."
+                )
+
+            method: DriverPayoutMethod | None = None
+            if payload.payout_method_id is not None:
+                method = await self.payout_repo.get_method_by_id(
+                    payload.payout_method_id
+                )
+            else:
+                methods = await self.payout_repo.list_methods_for_driver(profile.id)
+                method = next((m for m in methods if m.is_primary), None)
+
+            if method is None:
+                raise PaymentNotFoundError("Payout method not found.")
+            if method.driver_profile_id != profile.id:
+                raise UnauthorizedPaymentAccessError(
+                    "Payout method does not belong to this driver."
+                )
+            if not method.is_active:
+                raise PaymentStateConflictError("Payout method is inactive.")
+            if method.verification_status != PayoutMethodVerificationStatus.VERIFIED:
+                raise PaymentStateConflictError("Payout method is not verified.")
+
+            entries = await self.earnings_repo.list_all_ledger_entries_for_driver(
+                profile.id
+            )
+            payouts = await self.earnings_repo.list_payouts_for_driver(profile.id)
+            snap = compute_driver_balance_snapshot(
+                entries, payouts, pending_earnings_paise=balance.pending_earnings_paise
+            )
+            if snap.deficit_paise > 0 or snap.available_balance_paise < payload.amount_paise:
+                raise PaymentStateConflictError(
+                    "Insufficient available balance for requested payout."
+                )
+
+            payout = DriverPayout(
+                driver_profile_id=profile.id,
+                payout_method_id=method.id,
+                initiated_by_user_id=current_user.id,
+                provider=method.provider,
+                status=PayoutStatus.PENDING,
+                amount_paise=payload.amount_paise,
+                currency=settings.PAYOUT_CURRENCY,
+                idempotency_key=idem_key,
+            )
+            await self.payout_repo.create_payout(payout)
+            await _append_payout_ledger_entry_and_sync_balance(
+                session=self.session,
+                earnings_repo=self.earnings_repo,
+                balance=balance,
+                entry=DriverLedgerEntry(
+                    driver_profile_id=profile.id,
+                    entry_type=LedgerEntryType.PAYOUT_RESERVE_DEBIT,
+                    amount_paise=-payload.amount_paise,
+                    currency=settings.PAYOUT_CURRENCY,
+                    idempotency_key=f"payout_res:payout:{payout.id}",
+                    payout_id=payout.id,
+                    created_by_user_id=current_user.id,
+                    description=f"Balance reservation for payout {payout.id}",
+                ),
+                reserved_delta=payload.amount_paise,
+            )
+            await self.session.refresh(payout)
+            return DriverPayoutRead.model_validate(payout), True
+
+    # ------------------------------------------------------------------
+    # Admin Approval & At-Most-Once Gateway Submission
+    # ------------------------------------------------------------------
+    async def approve_and_submit_payout(
+        self,
+        *,
+        current_user: User,
+        payout_id: uuid.UUID,
+        simulate_crash_before_http: bool = False,
+        simulate_crash_after_http: bool = False,
+    ) -> DriverPayoutRead:
+        """
+        Approve a `PENDING` payout (or recover an uncertain submission) and
+        submit to `PayoutGateway` with strict at-most-once `create_payout`.
+        """
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+
+        payout_meta = await self.payout_repo.get_payout_by_id(payout_id)
+        if payout_meta is None:
+            raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+
+        gw = self.gateway
+        lease_token = uuid.uuid4()
+        lease_ttl = self._submission_lease_ttl()
+        action_mode: Literal["return", "submit_create", "recover_lookup"] = "submit_create"
+        immediate_read: DriverPayoutRead | None = None
+        amount_paise = 0
+        currency = settings.PAYOUT_CURRENCY
+        fund_token = ""
+        attempt_number = 1
+
+        # Tx 1: Lock DriverProfile -> DriverPayout -> DriverBalance, mark submission, claim lease
+        async with self._transaction():
+            await self.driver_repo.get_by_id_for_update(payout_meta.driver_profile_id)
+            payout = await self.payout_repo.get_payout_by_id_for_update(payout_id)
+            if payout is None:
+                raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+            balance = await self.earnings_repo.get_or_create_balance_for_update(
+                payout.driver_profile_id, currency=payout.currency
+            )
+            pg_now = await self.payment_repo.get_db_now()
+
+            if payout.status == PayoutStatus.PAID:
+                immediate_read = DriverPayoutRead.model_validate(payout)
+                action_mode = "return"
+            elif payout.status in {
+                PayoutStatus.FAILED,
+                PayoutStatus.REVERSED,
+                PayoutStatus.CANCELLED,
+            }:
+                raise PaymentStateConflictError(
+                    f"Payout in '{payout.status.value}' state cannot be approved."
+                )
+            elif payout.gateway_submission_started_at is not None:
+                # Marker already set -> NEVER call create_payout again!
+                if payout.gateway_payout_id is not None:
+                    immediate_read = DriverPayoutRead.model_validate(payout)
+                    action_mode = "return"
+                else:
+                    if (
+                        payout.submission_lease_token is not None
+                        and payout.submission_lease_expires_at is not None
+                        and payout.submission_lease_expires_at > pg_now
+                    ):
+                        raise PaymentStateConflictError(
+                            "Payout submission/recovery is already in progress."
+                        )
+                    if (
+                        payout.reconcile_lease_token is not None
+                        and payout.reconcile_lease_expires_at is not None
+                        and payout.reconcile_lease_expires_at > pg_now
+                    ):
+                        raise PaymentStateConflictError(
+                            "Payout reconciliation is currently in progress."
+                        )
+                    attempts = await self.payout_repo.list_attempts_for_payout(payout.id)
+                    if attempts:
+                        cooldown_until = attempts[-1].created_at + timedelta(
+                            seconds=settings.PAYOUT_RECONCILE_UNCERTAIN_COOLDOWN_SECONDS
+                        )
+                        if pg_now < cooldown_until:
+                            raise PaymentStateConflictError(
+                                "Previous payout submission outcome is uncertain; "
+                                "retry read-only lookup after cooldown."
+                            )
+                    attempt_number = (attempts[-1].attempt_number + 1) if attempts else 1
+                    payout.submission_lease_token = lease_token
+                    payout.submission_lease_expires_at = pg_now + lease_ttl
+                    await self.payout_repo.create_attempt(
+                        DriverPayoutAttempt(
+                            payout_id=payout.id,
+                            attempt_number=attempt_number,
+                            status=PaymentAttemptStatus.INITIATED,
+                        )
+                    )
+                    amount_paise = payout.amount_paise
+                    currency = payout.currency
+                    action_mode = "recover_lookup"
+            else:
+                method = await self.payout_repo.get_method_by_id(payout.payout_method_id)
+                if (
+                    method is None
+                    or not method.is_active
+                    or method.verification_status != PayoutMethodVerificationStatus.VERIFIED
+                    or not method.provider_fund_account_token
+                ):
+                    raise PaymentStateConflictError(
+                        "Payout method is missing, inactive, or unverified."
+                    )
+                if payout.status == PayoutStatus.PENDING:
+                    payout.transition_to(PayoutStatus.APPROVED)
+                    payout.approved_by_user_id = current_user.id
+                    payout.approved_at = pg_now
+                if payout.status == PayoutStatus.APPROVED:
+                    payout.transition_to(PayoutStatus.PROCESSING)
+
+                payout.gateway_submission_started_at = pg_now
+                payout.submission_lease_token = lease_token
+                payout.submission_lease_expires_at = pg_now + lease_ttl
+                await self.payout_repo.create_attempt(
+                    DriverPayoutAttempt(
+                        payout_id=payout.id,
+                        attempt_number=1,
+                        status=PaymentAttemptStatus.INITIATED,
+                    )
+                )
+                amount_paise = payout.amount_paise
+                currency = payout.currency
+                fund_token = method.provider_fund_account_token
+                action_mode = "submit_create"
+
+        if action_mode == "return":
+            assert immediate_read is not None
+            return immediate_read
+
+        ref_id = build_payout_reference(payout_id)
+        gw_result: GatewayPayoutResult | None = None
+        gw_rejected: GatewayRejectedError | None = None
+        gw_uncertain: GatewayUncertainOutcomeError | None = None
+        lookup_empty = False
+        lookup_multiple = False
+
+        # External Gateway Phase (Zero DB Locks Held)
+        if action_mode == "submit_create":
+            if simulate_crash_before_http:
+                raise RuntimeError("Simulated crash after Tx 1 marker commit before HTTP.")
+            try:
+                gw_result = await gw.create_payout(
+                    amount_paise=amount_paise,
+                    currency=currency,
+                    reference_id=ref_id,
+                    fund_account_token=fund_token,
+                )
+            except GatewayRejectedError as exc:
+                gw_rejected = exc
+            except GatewayUncertainOutcomeError as exc:
+                gw_uncertain = exc
+            if simulate_crash_after_http:
+                raise RuntimeError("Simulated crash after HTTP create_payout before Tx 2.")
+        else:
+            try:
+                matches = await gw.fetch_payout_by_reference(reference_id=ref_id)
+                if len(matches) == 1:
+                    gw_result = matches[0]
+                elif len(matches) > 1:
+                    lookup_multiple = True
+                else:
+                    lookup_empty = True
+            except GatewayRejectedError as exc:
+                gw_rejected = exc
+            except GatewayUncertainOutcomeError as exc:
+                gw_uncertain = exc
+
+        # Tx 2: Fenced Lease Validation & Atomic Persistence
+        post_tx_error: Exception | None = None
+        result_read: DriverPayoutRead | None = None
+
+        async with self._transaction():
+            await self.driver_repo.get_by_id_for_update(payout_meta.driver_profile_id)
+            payout = await self.payout_repo.get_payout_by_id_for_update(payout_id)
+            assert payout is not None
+            balance = await self.earnings_repo.get_or_create_balance_for_update(
+                payout.driver_profile_id, currency=payout.currency
+            )
+            pg_now = await self.payment_repo.get_db_now()
+
+            if (
+                payout.submission_lease_token != lease_token
+                or payout.submission_lease_expires_at is None
+                or payout.submission_lease_expires_at <= pg_now
+            ):
+                if payout.status in {
+                    PayoutStatus.PAID,
+                    PayoutStatus.FAILED,
+                    PayoutStatus.REVERSED,
+                }:
+                    result_read = DriverPayoutRead.model_validate(payout)
+                else:
+                    raise PayoutLeaseError(
+                        "Payout submission lease expired or was superseded before commit."
+                    )
+            else:
+                payout.submission_lease_token = None
+                payout.submission_lease_expires_at = None
+
+                if gw_result is not None:
+                    target_st: Literal["processing", "paid", "failed", "reversed"] = (
+                        "paid"
+                        if gw_result.status == "processed"
+                        else (
+                            "reversed"
+                            if gw_result.status == "reversed"
+                            else ("failed" if gw_result.status == "failed" else "processing")
+                        )
+                    )
+                    outcome, detail = await apply_authoritative_payout_outcome_in_tx(
+                        session=self.session,
+                        earnings_repo=self.earnings_repo,
+                        balance=balance,
+                        payout=payout,
+                        target_status=target_st,
+                        gateway_payout_id=gw_result.payout_id,
+                        amount_paise=gw_result.amount_paise,
+                        currency=gw_result.currency,
+                        failure_reason=None if target_st in {"processing", "paid"} else "Gateway payout failed.",
+                        pg_now=pg_now,
+                    )
+                    await self.payout_repo.create_attempt(
+                        DriverPayoutAttempt(
+                            payout_id=payout.id,
+                            attempt_number=attempt_number + 1,
+                            gateway_payout_id=gw_result.payout_id,
+                            status=(
+                                PaymentAttemptStatus.SUCCEEDED
+                                if outcome in {"applied", "already_terminal"}
+                                and target_st in {"processing", "paid"}
+                                else PaymentAttemptStatus.FAILED
+                            ),
+                            error_code=None if outcome != "conflicting" else "PAYOUT_CONFLICT",
+                            error_description=detail,
+                            raw_response_sanitized=gw_result.sanitized_response,
+                        )
+                    )
+                    if outcome == "conflicting":
+                        post_tx_error = PaymentStateConflictError(
+                            detail or "Payout conflict."
+                        )
+                    else:
+                        result_read = DriverPayoutRead.model_validate(payout)
+                elif gw_rejected is not None:
+                    await apply_authoritative_payout_outcome_in_tx(
+                        session=self.session,
+                        earnings_repo=self.earnings_repo,
+                        balance=balance,
+                        payout=payout,
+                        target_status="failed",
+                        gateway_payout_id=None,
+                        amount_paise=None,
+                        currency=None,
+                        failure_reason=gw_rejected.error_description,
+                        pg_now=pg_now,
+                    )
+                    await self.payout_repo.create_attempt(
+                        DriverPayoutAttempt(
+                            payout_id=payout.id,
+                            attempt_number=attempt_number + 1,
+                            status=PaymentAttemptStatus.FAILED,
+                            error_code=gw_rejected.error_code,
+                            error_description=gw_rejected.error_description,
+                            raw_response_sanitized=gw_rejected.sanitized_response,
+                        )
+                    )
+                    post_tx_error = PaymentGatewayRejectedError(
+                        gw_rejected.error_description
+                    )
+                elif lookup_multiple:
+                    payout.manual_review_required = True
+                    payout.next_reconcile_at = None
+                    await self.payout_repo.create_attempt(
+                        DriverPayoutAttempt(
+                            payout_id=payout.id,
+                            attempt_number=attempt_number + 1,
+                            status=PaymentAttemptStatus.UNCERTAIN,
+                            error_code="MULTIPLE_GATEWAY_PAYOUTS",
+                            error_description="Multiple gateway payouts matched deterministic reference.",
+                        )
+                    )
+                    post_tx_error = PaymentStateConflictError(
+                        "Multiple gateway payouts matched; manual review required."
+                    )
+                else:
+                    err_code = (
+                        "PAYOUT_LOOKUP_EMPTY"
+                        if lookup_empty
+                        else (gw_uncertain.error_code if gw_uncertain else "UNCERTAIN")
+                    )
+                    err_desc = (
+                        "No gateway payout found yet for submitted reference; retaining reservation."
+                        if lookup_empty
+                        else (
+                            gw_uncertain.error_description
+                            if gw_uncertain
+                            else "Gateway payout outcome uncertain."
+                        )
+                    )
+                    payout.next_reconcile_at = pg_now + timedelta(
+                        seconds=settings.PAYOUT_RECONCILE_UNCERTAIN_COOLDOWN_SECONDS
+                    )
+                    await self.payout_repo.create_attempt(
+                        DriverPayoutAttempt(
+                            payout_id=payout.id,
+                            attempt_number=attempt_number + 1,
+                            status=PaymentAttemptStatus.UNCERTAIN,
+                            error_code=err_code,
+                            error_description=err_desc,
+                            raw_response_sanitized=(
+                                gw_uncertain.sanitized_response if gw_uncertain else None
+                            ),
+                        )
+                    )
+                    post_tx_error = PaymentGatewayUncertainError(err_desc)
+
+        if post_tx_error is not None:
+            raise post_tx_error
+        assert result_read is not None
+        return result_read
+
+    async def cancel_payout(
+        self,
+        *,
+        current_user: User,
+        payout_id: uuid.UUID,
+        payload: PayoutCancelRequest | None = None,
+    ) -> DriverPayoutRead:
+        payout_meta = await self.payout_repo.get_payout_by_id(payout_id)
+        if payout_meta is None:
+            raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+
+        reason = (payload.reason if payload is not None else "Cancelled").strip()
+
+        async with self._transaction():
+            profile = await self.driver_repo.get_by_id_for_update(
+                payout_meta.driver_profile_id
+            )
+            assert profile is not None
+            payout = await self.payout_repo.get_payout_by_id_for_update(payout_id)
+            assert payout is not None
+            balance = await self.earnings_repo.get_or_create_balance_for_update(
+                payout.driver_profile_id, currency=payout.currency
+            )
+
+            if current_user.role == UserRole.ADMIN:
+                if payout.status not in {PayoutStatus.PENDING, PayoutStatus.APPROVED}:
+                    raise PaymentStateConflictError(
+                        f"Payout in '{payout.status.value}' state cannot be cancelled."
+                    )
+            elif current_user.role == UserRole.DRIVER:
+                if profile.user_id != current_user.id:
+                    raise UnauthorizedPaymentAccessError(
+                        "Not authorized to cancel this payout."
+                    )
+                if payout.status != PayoutStatus.PENDING:
+                    raise PaymentStateConflictError(
+                        "Drivers may only cancel payouts in PENDING state."
+                    )
+            else:
+                raise UnauthorizedPaymentAccessError("Not authorized to cancel payouts.")
+
+            if payout.gateway_submission_started_at is not None:
+                raise PaymentStateConflictError(
+                    "Cannot cancel a payout after external gateway submission started."
+                )
+
+            payout.transition_to(PayoutStatus.CANCELLED)
+            payout.failure_reason = reason
+            await _append_payout_ledger_entry_and_sync_balance(
+                session=self.session,
+                earnings_repo=self.earnings_repo,
+                balance=balance,
+                entry=DriverLedgerEntry(
+                    driver_profile_id=payout.driver_profile_id,
+                    entry_type=LedgerEntryType.PAYOUT_RELEASE_CREDIT,
+                    amount_paise=payout.amount_paise,
+                    currency=payout.currency,
+                    idempotency_key=f"payout_rel:payout:{payout.id}",
+                    payout_id=payout.id,
+                    created_by_user_id=current_user.id,
+                    description=f"Release reservation for cancelled payout {payout.id}",
+                ),
+                reserved_delta=-payout.amount_paise,
+            )
+            await self.session.refresh(payout)
+            return DriverPayoutRead.model_validate(payout)
+
+    # ------------------------------------------------------------------
+    # Queries (Driver & Admin)
+    # ------------------------------------------------------------------
+    async def list_driver_payouts(
+        self,
+        *,
+        current_user: User,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[DriverPayoutRead]:
+        if current_user.role != UserRole.DRIVER:
+            raise UnauthorizedPaymentAccessError("Driver role required.")
+        profile = await self.driver_repo.get_by_user_id(current_user.id)
+        if profile is None:
+            raise PaymentNotFoundError("Driver profile not found.")
+        rows = await self.payout_repo.list_payouts_for_driver_paginated(
+            profile.id, limit=max(1, min(limit, 100)), offset=max(0, offset)
+        )
+        return [DriverPayoutRead.model_validate(r) for r in rows]
+
+    async def get_payout(
+        self, *, current_user: User, payout_id: uuid.UUID
+    ) -> DriverPayoutRead:
+        payout = await self.payout_repo.get_payout_by_id(payout_id)
+        if payout is None:
+            raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+        if current_user.role != UserRole.ADMIN:
+            if current_user.role != UserRole.DRIVER:
+                raise UnauthorizedPaymentAccessError("Not authorized to view this payout.")
+            profile = await self.driver_repo.get_by_user_id(current_user.id)
+            if profile is None or profile.id != payout.driver_profile_id:
+                raise UnauthorizedPaymentAccessError("Not authorized to view this payout.")
+        return DriverPayoutRead.model_validate(payout)
+
+    async def admin_list_pending_payouts(
+        self,
+        *,
+        current_user: User,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[DriverPayoutRead]:
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        rows = await self.payout_repo.list_pending_payouts(
+            limit=max(1, min(limit, 100)), offset=max(0, offset)
+        )
+        return [DriverPayoutRead.model_validate(r) for r in rows]

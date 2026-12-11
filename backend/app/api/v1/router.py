@@ -15,6 +15,8 @@ from app.modules.drivers.router import router as drivers_router
 from app.modules.fares.router import router as fares_router
 from app.modules.payments.router import (
     admin_payment_router,
+    driver_earnings_router,
+    refunds_router,
     router as payments_router,
     webhook_router as payment_webhooks_router,
 )
@@ -60,4 +62,8 @@ api_router.include_router(
 )
 api_router.include_router(
     admin_payment_router, prefix="/admin", tags=["admin-payments"]
+)
+api_router.include_router(refunds_router, prefix="", tags=["refunds"])
+api_router.include_router(
+    driver_earnings_router, prefix="/drivers", tags=["driver-earnings"]
 )

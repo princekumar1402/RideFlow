@@ -125,6 +125,38 @@ class Settings(BaseSettings):
     PAYMENT_WEBHOOK_LEASE_TTL_SECONDS: int = 30
     PAYMENT_WEBHOOK_MAX_BODY_BYTES: int = 1_048_576
 
+    # --- Refunds & Cancellation Charges (Milestone 10, Phase 4) ---
+    PAYMENT_REFUND_MIN_AGE_SECONDS: int = 60
+    PAYMENT_REFUND_UNCERTAIN_COOLDOWN_SECONDS: int = 60
+    PAYMENT_REFUND_RECONCILE_MAX_ATTEMPTS: int = 10
+    PAYMENT_REFUND_RECONCILE_BATCH_SIZE: int = 50
+    PAYMENT_REFUND_RECONCILE_LEASE_TTL_SECONDS: int = 60
+
+    # PROVISIONAL / UNAPPROVED DEFAULTS — pending product & business policy approval.
+    # Do not treat these numeric values as finalized production business policy.
+    FARE_CANCEL_GRACE_SECONDS: int = 120
+    FARE_STANDARD_CANCEL_FEE_PAISE: int = 5000
+    FARE_PREMIUM_CANCEL_FEE_PAISE: int = 8000
+    FARE_XL_CANCEL_FEE_PAISE: int = 10000
+
+    # --- Driver Earnings Ledger & Payouts (Milestone 10, Phase 5) ---
+    # PROVISIONAL / UNAPPROVED DEFAULTS — pending product & business policy approval.
+    # Do not enable live production payouts until commission, thresholds, and
+    # approval policies are formally signed off.
+    DRIVER_COMMISSION_BPS: int = 2000  # 20.00% provisional
+    PAYOUT_CURRENCY: str = "INR"
+    PAYOUT_MIN_AMOUNT_PAISE: int = 10000
+    # Reserved for future cash-ride dispatch gating; request_payout strictly rejects any deficit (> 0).
+    PAYOUT_MAX_CASH_DEFICIT_PAISE: int = 100000
+    PAYOUT_REQUIRE_ADMIN_APPROVAL: bool = True
+    PAYOUT_PROVIDER: str | None = None  # None -> "fake" in dev/test, "disabled" in prod/staging
+    PAYOUT_FAKE_GATEWAY_ENABLED: bool | None = None
+    PAYOUT_RECONCILE_MIN_AGE_SECONDS: int = 60
+    PAYOUT_RECONCILE_UNCERTAIN_COOLDOWN_SECONDS: int = 60
+    PAYOUT_RECONCILE_MAX_ATTEMPTS: int = 10
+    PAYOUT_RECONCILE_BATCH_SIZE: int = 50
+    PAYOUT_RECONCILE_LEASE_TTL_SECONDS: int = 60
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def masked_database_url(self) -> str:
@@ -214,9 +246,23 @@ class Settings(BaseSettings):
             "PAYMENT_WEBHOOK_MAX_ATTEMPTS",
             "PAYMENT_WEBHOOK_BATCH_SIZE",
             "PAYMENT_WEBHOOK_LEASE_TTL_SECONDS",
+            "PAYMENT_REFUND_UNCERTAIN_COOLDOWN_SECONDS",
+            "PAYMENT_REFUND_RECONCILE_MAX_ATTEMPTS",
+            "PAYMENT_REFUND_RECONCILE_BATCH_SIZE",
+            "PAYMENT_REFUND_RECONCILE_LEASE_TTL_SECONDS",
         ):
             if getattr(self, positive_field) < 1:
                 raise ValueError(f"{positive_field} must be >= 1.")
+        if self.PAYMENT_REFUND_MIN_AGE_SECONDS < 0:
+            raise ValueError("PAYMENT_REFUND_MIN_AGE_SECONDS must be >= 0.")
+        for non_neg_cancel_field in (
+            "FARE_CANCEL_GRACE_SECONDS",
+            "FARE_STANDARD_CANCEL_FEE_PAISE",
+            "FARE_PREMIUM_CANCEL_FEE_PAISE",
+            "FARE_XL_CANCEL_FEE_PAISE",
+        ):
+            if getattr(self, non_neg_cancel_field) < 0:
+                raise ValueError(f"{non_neg_cancel_field} must be >= 0.")
         if self.PAYMENT_WEBHOOK_MAX_BODY_BYTES < 1024:
             raise ValueError("PAYMENT_WEBHOOK_MAX_BODY_BYTES must be >= 1024.")
 
@@ -244,6 +290,53 @@ class Settings(BaseSettings):
         elif self.PAYMENT_PROVIDER == "fake" and not self.PAYMENT_FAKE_GATEWAY_ENABLED:
             raise ValueError(
                 "PAYMENT_FAKE_GATEWAY_ENABLED must be True when PAYMENT_PROVIDER is 'fake'."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_payout_settings(self) -> "Settings":
+        """Validate Phase 5 driver earnings/payout settings and block fake payouts in prod/staging."""
+        if not (0 <= self.DRIVER_COMMISSION_BPS <= 10000):
+            raise ValueError("DRIVER_COMMISSION_BPS must be between 0 and 10000.")
+        if len(self.PAYOUT_CURRENCY.strip()) != 3 or not self.PAYOUT_CURRENCY.isalpha():
+            raise ValueError("PAYOUT_CURRENCY must be a 3-letter ISO currency code.")
+        self.PAYOUT_CURRENCY = self.PAYOUT_CURRENCY.upper()
+        if self.PAYOUT_MIN_AMOUNT_PAISE < 1:
+            raise ValueError("PAYOUT_MIN_AMOUNT_PAISE must be >= 1.")
+        if self.PAYOUT_MAX_CASH_DEFICIT_PAISE < 0:
+            raise ValueError("PAYOUT_MAX_CASH_DEFICIT_PAISE must be >= 0.")
+        is_prod_like = self.APP_ENV.lower() in {"production", "staging"}
+        if self.PAYOUT_PROVIDER is None:
+            self.PAYOUT_PROVIDER = "disabled" if is_prod_like else "fake"
+        else:
+            self.PAYOUT_PROVIDER = self.PAYOUT_PROVIDER.strip().lower()
+        if self.PAYOUT_PROVIDER not in {"fake", "bank_transfer", "disabled"}:
+            raise ValueError("PAYOUT_PROVIDER must be 'fake', 'bank_transfer', or 'disabled'.")
+        if self.PAYOUT_RECONCILE_MIN_AGE_SECONDS < 0:
+            raise ValueError("PAYOUT_RECONCILE_MIN_AGE_SECONDS must be >= 0.")
+        for positive_field in (
+            "PAYOUT_RECONCILE_UNCERTAIN_COOLDOWN_SECONDS",
+            "PAYOUT_RECONCILE_MAX_ATTEMPTS",
+            "PAYOUT_RECONCILE_BATCH_SIZE",
+            "PAYOUT_RECONCILE_LEASE_TTL_SECONDS",
+        ):
+            if getattr(self, positive_field) < 1:
+                raise ValueError(f"{positive_field} must be >= 1.")
+
+        if self.PAYOUT_FAKE_GATEWAY_ENABLED is None:
+            self.PAYOUT_FAKE_GATEWAY_ENABLED = not is_prod_like
+        if is_prod_like:
+            if self.PAYOUT_FAKE_GATEWAY_ENABLED:
+                raise ValueError(
+                    "PAYOUT_FAKE_GATEWAY_ENABLED cannot be True in production/staging."
+                )
+            if self.PAYOUT_PROVIDER == "fake":
+                raise ValueError(
+                    "PAYOUT_PROVIDER cannot be 'fake' in production/staging."
+                )
+        elif self.PAYOUT_PROVIDER == "fake" and not self.PAYOUT_FAKE_GATEWAY_ENABLED:
+            raise ValueError(
+                "PAYOUT_FAKE_GATEWAY_ENABLED must be True when PAYOUT_PROVIDER is 'fake'."
             )
         return self
 

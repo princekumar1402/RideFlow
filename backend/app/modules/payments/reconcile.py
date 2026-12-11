@@ -18,22 +18,58 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.database.session import async_session_factory, close_db_connection
+from app.modules.drivers.repository import DriverRepository
 from app.modules.payments.gateway import (
     GatewayError,
     GatewayPaymentResult,
+    GatewayRefundResult,
     GatewayRejectedError,
+    GatewayUncertainOutcomeError,
     PaymentGateway,
     get_payment_gateway,
 )
 from app.modules.payments.models import (
+    DriverPayout,
+    DriverPayoutAttempt,
     Payment,
     PaymentAttempt,
     PaymentAttemptStatus,
     PaymentMethod,
     PaymentStatus,
+    PayoutStatus,
+    Refund,
+    RefundAttempt,
+    RefundStatus,
 )
-from app.modules.payments.repository import PaymentRepository
-from app.modules.payments.schemas import PaymentRead, ReconciliationResultRead
+from app.modules.payments.payout_gateway import (
+    GatewayPayoutResult,
+    PayoutGateway,
+    get_payout_gateway,
+)
+from app.modules.payments.payouts import (
+    PayoutLeaseError,
+    apply_authoritative_payout_outcome_in_tx,
+    build_payout_reference,
+)
+from app.modules.payments.refunds import (
+    RefundLeaseError,
+    apply_authoritative_refund_outcome,
+    build_refund_reference,
+)
+from app.modules.payments.repository import (
+    EarningsRepository,
+    PaymentRepository,
+    PayoutRepository,
+    RefundRepository,
+)
+from app.modules.payments.schemas import (
+    DriverPayoutRead,
+    PaymentRead,
+    PayoutReconcileResultRead,
+    ReconciliationResultRead,
+    RefundRead,
+    RefundReconcileResultRead,
+)
 from app.modules.payments.service import (
     PaymentError,
     PaymentNotFoundError,
@@ -65,6 +101,7 @@ class ReconciliationService:
         self._gateway = gateway
         self.payment_repo = PaymentRepository(session)
         self.trip_repo = TripRepository(session)
+        self.driver_repo = DriverRepository(session)
 
     @property
     def gateway(self) -> PaymentGateway:
@@ -245,6 +282,9 @@ class ReconciliationService:
         async with self._transaction():
             ref = await self.payment_repo.get_by_id(payment_id)
             assert ref is not None
+            t_meta = await self.trip_repo.get_by_id(ref.trip_id)
+            if t_meta is not None and t_meta.driver_profile_id is not None:
+                await self.driver_repo.get_by_id_for_update(t_meta.driver_profile_id)
             await self.trip_repo.get_by_id_for_update(ref.trip_id)
             locked = await self.payment_repo.get_by_id_for_update(payment_id)
             assert locked is not None
@@ -354,6 +394,13 @@ class ReconciliationService:
                         locked.reconcile_lease_token = None
                         locked.reconcile_lease_expires_at = None
                         locked.next_reconcile_at = None
+                        await self.session.flush()
+                        if locked.status == PaymentStatus.CAPTURED:
+                            from app.modules.payments.earnings import EarningsService
+
+                            await EarningsService(self.session).record_trip_earning_in_tx(
+                                trip_id=locked.trip_id
+                            )
                         await self.payment_repo.create_attempt(
                             PaymentAttempt(
                                 payment_id=locked.id,
@@ -385,6 +432,13 @@ class ReconciliationService:
                                 )
                             else:
                                 locked.next_reconcile_at = None
+                        await self.session.flush()
+                        if locked.status == PaymentStatus.CAPTURED:
+                            from app.modules.payments.earnings import EarningsService
+
+                            await EarningsService(self.session).record_trip_earning_in_tx(
+                                trip_id=locked.trip_id
+                            )
                         await self.payment_repo.create_attempt(
                             PaymentAttempt(
                                 payment_id=locked.id,
@@ -506,17 +560,877 @@ async def reconcile_pending_payments(
     return counts
 
 
-async def run_reconcile_cli() -> dict[str, int]:
+async def run_reconcile_cli() -> dict[str, dict[str, int]]:
     import app.modules.auth.models  # noqa: F401
     import app.modules.trips.models  # noqa: F401
 
     try:
         async with async_session_factory() as session:
-            counts = await reconcile_pending_payments(session)
-            logger.info("Payment reconciliation batch completed: %s", counts)
-            return counts
+            pay_counts = await reconcile_pending_payments(session)
+            ref_counts = await reconcile_pending_refunds(session)
+            pout_counts = await reconcile_pending_payouts(session)
+            logger.info(
+                "Reconciliation batch completed: payments=%s refunds=%s payouts=%s",
+                pay_counts,
+                ref_counts,
+                pout_counts,
+            )
+            return {
+                "payments": pay_counts,
+                "refunds": ref_counts,
+                "payouts": pout_counts,
+            }
     finally:
         await close_db_connection()
+
+
+class RefundReconciliationService:
+    """
+    Two-phase, lease-fenced refund reconciliation service.
+    Never holds DB locks during external HTTP and NEVER calls `create_refund`.
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        gateway: PaymentGateway | None = None,
+    ) -> None:
+        self.session = session
+        self._gateway = gateway
+        self.payment_repo = PaymentRepository(session)
+        self.refund_repo = RefundRepository(session)
+        self.trip_repo = TripRepository(session)
+        self.driver_repo = DriverRepository(session)
+
+    @property
+    def gateway(self) -> PaymentGateway:
+        if self._gateway is None:
+            self._gateway = get_payment_gateway()
+        return self._gateway
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[None]:
+        try:
+            yield
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def reconcile_refund(
+        self, *, refund_id: uuid.UUID
+    ) -> RefundReconcileResultRead:
+        """Claim and reconcile a single `Refund` (Admin API and tests)."""
+        lease_token = uuid.uuid4()
+        immediate_res: RefundReconcileResultRead | None = None
+        lease_ttl = timedelta(
+            seconds=max(
+                settings.PAYMENT_REFUND_RECONCILE_LEASE_TTL_SECONDS,
+                int(
+                    settings.PAYMENT_GATEWAY_CONNECT_TIMEOUT_SECONDS
+                    + settings.PAYMENT_GATEWAY_READ_TIMEOUT_SECONDS
+                    + 5
+                ),
+            )
+        )
+
+        async with self._transaction():
+            refund = await self.refund_repo.get_by_id_for_update(refund_id)
+            if refund is None:
+                raise PaymentNotFoundError(f"Refund '{refund_id}' not found.")
+            if refund.method != PaymentMethod.ONLINE_GATEWAY:
+                raise PaymentStateConflictError(
+                    "Only online gateway refunds can be reconciled."
+                )
+            if refund.status not in {RefundStatus.PENDING, RefundStatus.PROCESSING}:
+                immediate_res = RefundReconcileResultRead(
+                    refund=RefundRead.model_validate(refund),
+                    outcome="already_terminal",
+                    detail=f"Refund is already in '{refund.status.value}' state.",
+                )
+            else:
+                pg_now = await self.payment_repo.get_db_now()
+                if (
+                    refund.creation_lease_token is not None
+                    and refund.creation_lease_expires_at is not None
+                    and refund.creation_lease_expires_at > pg_now
+                ):
+                    raise RefundLeaseError(
+                        "Refund creation/recovery lease is currently active."
+                    )
+                if (
+                    refund.reconcile_lease_token is not None
+                    and refund.reconcile_lease_expires_at is not None
+                    and refund.reconcile_lease_expires_at > pg_now
+                ):
+                    raise RefundLeaseError(
+                        "Refund reconciliation lease is currently active."
+                    )
+                if refund.gateway_refund_id is None:
+                    attempts = await self.refund_repo.list_attempts_for_refund(
+                        refund.id
+                    )
+                    if attempts:
+                        cooldown_until = attempts[-1].created_at + timedelta(
+                            seconds=settings.PAYMENT_REFUND_UNCERTAIN_COOLDOWN_SECONDS
+                        )
+                        if pg_now < cooldown_until:
+                            immediate_res = RefundReconcileResultRead(
+                                refund=RefundRead.model_validate(refund),
+                                outcome="pending",
+                                detail="Waiting for uncertain submission cooldown before lookup.",
+                            )
+                if immediate_res is None:
+                    refund.reconcile_lease_token = lease_token
+                    refund.reconcile_lease_expires_at = pg_now + lease_ttl
+
+        if immediate_res is not None:
+            return immediate_res
+
+        return await self._reconcile_claimed_refund(
+            refund_id=refund_id, lease_token=lease_token
+        )
+
+    async def _reconcile_claimed_refund(
+        self,
+        *,
+        refund_id: uuid.UUID,
+        lease_token: uuid.UUID,
+    ) -> RefundReconcileResultRead:
+        """
+        Execute read-only gateway lookup (no DB locks) and fenced Tx 2 update
+        for a claimed `Refund`. Never calls `create_refund`.
+        """
+        async with self._transaction():
+            refund = await self.refund_repo.get_by_id(refund_id)
+            if refund is None:
+                raise PaymentNotFoundError(f"Refund '{refund_id}' not found.")
+            payment = await self.payment_repo.get_by_id(refund.payment_id)
+            assert payment is not None
+            trip_id = refund.trip_id
+            payment_id = refund.payment_id
+            gateway_payment_id = payment.gateway_payment_id
+            gateway_refund_id = refund.gateway_refund_id
+            attempts = await self.refund_repo.list_attempts_for_refund(refund_id)
+            next_attempt_num = (attempts[-1].attempt_number + 1) if attempts else 1
+
+        if not gateway_payment_id:
+            async with self._transaction():
+                await self.trip_repo.get_by_id_for_update(trip_id)
+                await self.payment_repo.get_by_id_for_update(payment_id)
+                locked_refund = await self.refund_repo.get_by_id_for_update(refund_id)
+                assert locked_refund is not None
+                pg_now = await self.payment_repo.get_db_now()
+                if (
+                    locked_refund.reconcile_lease_token != lease_token
+                    or locked_refund.reconcile_lease_expires_at is None
+                    or locked_refund.reconcile_lease_expires_at <= pg_now
+                ):
+                    raise RefundLeaseError("Refund reconciliation lease expired or superseded.")
+                locked_refund.reconcile_lease_token = None
+                locked_refund.reconcile_lease_expires_at = None
+                locked_refund.manual_review_required = True
+                return RefundReconcileResultRead(
+                    refund=RefundRead.model_validate(locked_refund),
+                    outcome="manual_review",
+                    detail="Parent payment missing gateway_payment_id.",
+                )
+
+        gw = self.gateway
+        rf_ref = build_refund_reference(refund_id)
+        gw_result: GatewayRefundResult | None = None
+        gw_rejected: GatewayRejectedError | None = None
+        gw_uncertain: GatewayUncertainOutcomeError | None = None
+        lookup_empty = False
+        lookup_multiple = False
+
+        # Read-only gateway lookup phase (zero DB locks held)
+        try:
+            if gateway_refund_id is not None:
+                gw_result = await gw.fetch_refund(
+                    payment_id=gateway_payment_id,
+                    refund_id=gateway_refund_id,
+                )
+            else:
+                all_refunds = await gw.fetch_payment_refunds(
+                    payment_id=gateway_payment_id
+                )
+                matches = [
+                    r for r in all_refunds if r.rideflow_refund_ref == rf_ref
+                ]
+                if len(matches) == 1:
+                    gw_result = matches[0]
+                elif len(matches) > 1:
+                    lookup_multiple = True
+                else:
+                    lookup_empty = True
+        except GatewayRejectedError as exc:
+            gw_rejected = exc
+        except GatewayUncertainOutcomeError as exc:
+            gw_uncertain = exc
+
+        # Tx 2: Canonical Lock (DriverProfile -> Trip -> Payment -> Refund) + Lease Fence
+        async with self._transaction():
+            t_meta = await self.trip_repo.get_by_id(trip_id)
+            if t_meta is not None and t_meta.driver_profile_id is not None:
+                await self.driver_repo.get_by_id_for_update(t_meta.driver_profile_id)
+            await self.trip_repo.get_by_id_for_update(trip_id)
+            locked_payment = await self.payment_repo.get_by_id_for_update(payment_id)
+            locked_refund = await self.refund_repo.get_by_id_for_update(refund_id)
+            assert locked_payment is not None and locked_refund is not None
+            pg_now = await self.payment_repo.get_db_now()
+
+            if (
+                locked_refund.reconcile_lease_token != lease_token
+                or locked_refund.reconcile_lease_expires_at is None
+                or locked_refund.reconcile_lease_expires_at <= pg_now
+            ):
+                if locked_refund.status == RefundStatus.SUCCEEDED:
+                    return RefundReconcileResultRead(
+                        refund=RefundRead.model_validate(locked_refund),
+                        outcome="already_terminal",
+                        detail="Refund already completed before reconciliation commit.",
+                    )
+                raise RefundLeaseError(
+                    "Refund reconciliation lease expired or was superseded."
+                )
+
+            locked_refund.reconcile_lease_token = None
+            locked_refund.reconcile_lease_expires_at = None
+
+            if locked_refund.status not in {
+                RefundStatus.PENDING,
+                RefundStatus.PROCESSING,
+            }:
+                return RefundReconcileResultRead(
+                    refund=RefundRead.model_validate(locked_refund),
+                    outcome="already_terminal",
+                    detail=f"Refund already in '{locked_refund.status.value}' state.",
+                )
+
+            locked_refund.reconcile_attempts += 1
+
+            if gw_result is not None:
+                target_st: str = (
+                    "succeeded"
+                    if gw_result.status == "processed"
+                    else ("failed" if gw_result.status == "failed" else "processing")
+                )
+                res_kind, detail = apply_authoritative_refund_outcome(
+                    payment=locked_payment,
+                    refund=locked_refund,
+                    target_status=target_st,  # type: ignore[arg-type]
+                    gateway_refund_id=gw_result.refund_id,
+                    gateway_payment_id=gw_result.payment_id,
+                    amount_paise=gw_result.amount_paise,
+                    currency=gw_result.currency,
+                    pg_now=pg_now,
+                )
+                await self.refund_repo.create_attempt(
+                    RefundAttempt(
+                        refund_id=locked_refund.id,
+                        attempt_number=next_attempt_num,
+                        gateway_refund_id=gw_result.refund_id,
+                        status=(
+                            PaymentAttemptStatus.SUCCEEDED
+                            if res_kind in {"applied", "already_terminal"}
+                            and target_st != "failed"
+                            else PaymentAttemptStatus.FAILED
+                        ),
+                        error_code=None if res_kind != "conflicting" else "REFUND_CONFLICT",
+                        error_description=detail,
+                        raw_response_sanitized=gw_result.sanitized_response,
+                    )
+                )
+                if res_kind == "conflicting":
+                    return RefundReconcileResultRead(
+                        refund=RefundRead.model_validate(locked_refund),
+                        outcome="conflicting",
+                        detail=detail,
+                    )
+                await self.session.flush()
+                if locked_refund.status == RefundStatus.SUCCEEDED:
+                    from app.modules.payments.earnings import EarningsService
+
+                    await EarningsService(self.session).record_refund_reversal_in_tx(
+                        payment=locked_payment, refund=locked_refund
+                    )
+                out_literal = (
+                    "succeeded"
+                    if locked_refund.status == RefundStatus.SUCCEEDED
+                    else (
+                        "failed"
+                        if locked_refund.status == RefundStatus.FAILED
+                        else "processing"
+                    )
+                )
+                return RefundReconcileResultRead(
+                    refund=RefundRead.model_validate(locked_refund),
+                    outcome=out_literal,  # type: ignore[arg-type]
+                    detail=detail,
+                )
+
+            if lookup_multiple:
+                locked_refund.manual_review_required = True
+                locked_refund.next_reconcile_at = None
+                await self.refund_repo.create_attempt(
+                    RefundAttempt(
+                        refund_id=locked_refund.id,
+                        attempt_number=next_attempt_num,
+                        status=PaymentAttemptStatus.UNCERTAIN,
+                        error_code="MULTIPLE_GATEWAY_REFUNDS",
+                        error_description=(
+                            "Multiple gateway refunds matched deterministic reference."
+                        ),
+                    )
+                )
+                return RefundReconcileResultRead(
+                    refund=RefundRead.model_validate(locked_refund),
+                    outcome="manual_review",
+                    detail="Multiple gateway refunds matched; manual review required.",
+                )
+
+            if gw_rejected is not None:
+                locked_refund.manual_review_required = True
+                locked_refund.next_reconcile_at = None
+                await self.refund_repo.create_attempt(
+                    RefundAttempt(
+                        refund_id=locked_refund.id,
+                        attempt_number=next_attempt_num,
+                        status=PaymentAttemptStatus.FAILED,
+                        error_code=gw_rejected.error_code,
+                        error_description=gw_rejected.error_description,
+                        raw_response_sanitized=gw_rejected.sanitized_response,
+                    )
+                )
+                return RefundReconcileResultRead(
+                    refund=RefundRead.model_validate(locked_refund),
+                    outcome="manual_review",
+                    detail=gw_rejected.error_description,
+                )
+
+            # lookup_empty or gw_uncertain
+            err_code = (
+                "REFUND_LOOKUP_EMPTY"
+                if lookup_empty
+                else (gw_uncertain.error_code if gw_uncertain else "UNCERTAIN")
+            )
+            err_desc = (
+                "No matching refund found on gateway yet; reservation retained."
+                if lookup_empty
+                else (
+                    gw_uncertain.error_description
+                    if gw_uncertain
+                    else "Gateway lookup outcome uncertain."
+                )
+            )
+            await self.refund_repo.create_attempt(
+                RefundAttempt(
+                    refund_id=locked_refund.id,
+                    attempt_number=next_attempt_num,
+                    status=PaymentAttemptStatus.UNCERTAIN,
+                    error_code=err_code,
+                    error_description=err_desc,
+                    raw_response_sanitized=(
+                        gw_uncertain.sanitized_response if gw_uncertain else None
+                    ),
+                )
+            )
+            if (
+                locked_refund.reconcile_attempts
+                >= settings.PAYMENT_REFUND_RECONCILE_MAX_ATTEMPTS
+            ):
+                locked_refund.manual_review_required = True
+                locked_refund.next_reconcile_at = None
+                return RefundReconcileResultRead(
+                    refund=RefundRead.model_validate(locked_refund),
+                    outcome="manual_review",
+                    detail="Maximum refund reconciliation attempts exhausted; manual review required.",
+                )
+
+            backoff_sec = min(
+                3600,
+                max(
+                    settings.PAYMENT_REFUND_UNCERTAIN_COOLDOWN_SECONDS,
+                    60 * (2 ** min(locked_refund.reconcile_attempts, 6)),
+                ),
+            )
+            locked_refund.next_reconcile_at = pg_now + timedelta(seconds=backoff_sec)
+            return RefundReconcileResultRead(
+                refund=RefundRead.model_validate(locked_refund),
+                outcome="uncertain",
+                detail=err_desc,
+            )
+
+
+async def reconcile_pending_refunds(
+    session: AsyncSession,
+    *,
+    gateway: PaymentGateway | None = None,
+) -> dict[str, int]:
+    """
+    Batch-reconcile eligible `PENDING`/`PROCESSING` online refunds using
+    `FOR UPDATE SKIP LOCKED` claims and strict lease fencing.
+    """
+    repo = RefundRepository(session)
+    pay_repo = PaymentRepository(session)
+
+    try:
+        pg_now = await pay_repo.get_db_now()
+        claimed = await repo.claim_due_reconciliation_refunds(
+            min_age_seconds=settings.PAYMENT_REFUND_MIN_AGE_SECONDS,
+            uncertain_cooldown_seconds=settings.PAYMENT_REFUND_UNCERTAIN_COOLDOWN_SECONDS,
+            max_attempts=settings.PAYMENT_REFUND_RECONCILE_MAX_ATTEMPTS,
+            batch_size=settings.PAYMENT_REFUND_RECONCILE_BATCH_SIZE,
+            lease_ttl_seconds=settings.PAYMENT_REFUND_RECONCILE_LEASE_TTL_SECONDS,
+            pg_now=pg_now,
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+    counts: dict[str, int] = {
+        "claimed": len(claimed),
+        "succeeded": 0,
+        "processing": 0,
+        "failed": 0,
+        "pending": 0,
+        "uncertain": 0,
+        "conflicting": 0,
+        "manual_review": 0,
+        "already_terminal": 0,
+        "skipped": 0,
+    }
+
+    svc = RefundReconciliationService(session, gateway=gateway)
+    for refund_id, lease_token in claimed:
+        try:
+            res = await svc._reconcile_claimed_refund(
+                refund_id=refund_id, lease_token=lease_token
+            )
+            counts[res.outcome] = counts.get(res.outcome, 0) + 1
+        except RefundLeaseError:
+            counts["skipped"] += 1
+        except Exception as exc:
+            logger.warning(
+                "Refund reconciliation failed for refund_id=%s: %s",
+                refund_id,
+                type(exc).__name__,
+            )
+            counts["skipped"] += 1
+
+    return counts
+
+
+class PayoutReconciliationService:
+    """
+    Two-phase, lease-fenced payout reconciliation service.
+    Never holds DB locks during external HTTP and NEVER calls `create_payout`.
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        gateway: PayoutGateway | None = None,
+    ) -> None:
+        self.session = session
+        self._gateway = gateway
+        self.driver_repo = DriverRepository(session)
+        self.earnings_repo = EarningsRepository(session)
+        self.payment_repo = PaymentRepository(session)
+        self.payout_repo = PayoutRepository(session)
+
+    @property
+    def gateway(self) -> PayoutGateway:
+        if self._gateway is None:
+            self._gateway = get_payout_gateway()
+        return self._gateway
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[None]:
+        try:
+            yield
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def reconcile_payout(
+        self, *, payout_id: uuid.UUID
+    ) -> PayoutReconcileResultRead:
+        """Claim and reconcile a single `DriverPayout` (Admin API and tests)."""
+        lease_token = uuid.uuid4()
+        immediate_res: PayoutReconcileResultRead | None = None
+        lease_ttl = timedelta(
+            seconds=max(
+                settings.PAYOUT_RECONCILE_LEASE_TTL_SECONDS,
+                int(
+                    settings.PAYMENT_GATEWAY_CONNECT_TIMEOUT_SECONDS
+                    + settings.PAYMENT_GATEWAY_READ_TIMEOUT_SECONDS
+                    + 5
+                ),
+            )
+        )
+
+        async with self._transaction():
+            payout = await self.payout_repo.get_payout_by_id_for_update(payout_id)
+            if payout is None:
+                raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+            if payout.status in {
+                PayoutStatus.PAID,
+                PayoutStatus.FAILED,
+                PayoutStatus.REVERSED,
+                PayoutStatus.CANCELLED,
+            }:
+                immediate_res = PayoutReconcileResultRead(
+                    payout=DriverPayoutRead.model_validate(payout),
+                    outcome="already_terminal",
+                    detail=f"Payout is already in '{payout.status.value}' state.",
+                )
+            elif payout.gateway_submission_started_at is None:
+                immediate_res = PayoutReconcileResultRead(
+                    payout=DriverPayoutRead.model_validate(payout),
+                    outcome="pending",
+                    detail="Payout has not been submitted to external gateway yet.",
+                )
+            else:
+                pg_now = await self.payment_repo.get_db_now()
+                if (
+                    payout.submission_lease_token is not None
+                    and payout.submission_lease_expires_at is not None
+                    and payout.submission_lease_expires_at > pg_now
+                ):
+                    raise PayoutLeaseError(
+                        "Payout submission/recovery lease is currently active."
+                    )
+                if (
+                    payout.reconcile_lease_token is not None
+                    and payout.reconcile_lease_expires_at is not None
+                    and payout.reconcile_lease_expires_at > pg_now
+                ):
+                    raise PayoutLeaseError(
+                        "Payout reconciliation lease is currently active."
+                    )
+                if payout.gateway_payout_id is None:
+                    attempts = await self.payout_repo.list_attempts_for_payout(
+                        payout.id
+                    )
+                    if attempts:
+                        cooldown_until = attempts[-1].created_at + timedelta(
+                            seconds=settings.PAYOUT_RECONCILE_UNCERTAIN_COOLDOWN_SECONDS
+                        )
+                        if pg_now < cooldown_until:
+                            immediate_res = PayoutReconcileResultRead(
+                                payout=DriverPayoutRead.model_validate(payout),
+                                outcome="pending",
+                                detail="Waiting for uncertain submission cooldown before lookup.",
+                            )
+                if immediate_res is None:
+                    payout.reconcile_lease_token = lease_token
+                    payout.reconcile_lease_expires_at = pg_now + lease_ttl
+
+        if immediate_res is not None:
+            return immediate_res
+
+        return await self._reconcile_claimed_payout(
+            payout_id=payout_id, lease_token=lease_token
+        )
+
+    async def _reconcile_claimed_payout(
+        self,
+        *,
+        payout_id: uuid.UUID,
+        lease_token: uuid.UUID,
+    ) -> PayoutReconcileResultRead:
+        """
+        Execute read-only gateway lookup (no DB locks) and fenced Tx 2 update
+        for a claimed `DriverPayout`. Never calls `create_payout`.
+        """
+        async with self._transaction():
+            payout = await self.payout_repo.get_payout_by_id(payout_id)
+            if payout is None:
+                raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+            gateway_payout_id = payout.gateway_payout_id
+            attempts = await self.payout_repo.list_attempts_for_payout(payout_id)
+            next_attempt_num = (attempts[-1].attempt_number + 1) if attempts else 1
+
+        gw = self.gateway
+        ref_id = build_payout_reference(payout_id)
+        gw_result: GatewayPayoutResult | None = None
+        gw_rejected: GatewayRejectedError | None = None
+        gw_uncertain: GatewayUncertainOutcomeError | None = None
+        lookup_empty = False
+        lookup_multiple = False
+
+        try:
+            if gateway_payout_id is not None:
+                gw_result = await gw.fetch_payout(payout_id=gateway_payout_id)
+            else:
+                matches = await gw.fetch_payout_by_reference(reference_id=ref_id)
+                if len(matches) == 1:
+                    gw_result = matches[0]
+                elif len(matches) > 1:
+                    lookup_multiple = True
+                else:
+                    lookup_empty = True
+        except GatewayRejectedError as exc:
+            gw_rejected = exc
+        except GatewayUncertainOutcomeError as exc:
+            gw_uncertain = exc
+
+        # Tx 2: Canonical Lock (DriverProfile -> DriverPayout -> DriverBalance) + Fence
+        async with self._transaction():
+            p_meta = await self.payout_repo.get_payout_by_id(payout_id)
+            assert p_meta is not None
+            await self.driver_repo.get_by_id_for_update(p_meta.driver_profile_id)
+            locked = await self.payout_repo.get_payout_by_id_for_update(payout_id)
+            assert locked is not None
+            balance = await self.earnings_repo.get_or_create_balance_for_update(
+                locked.driver_profile_id, currency=locked.currency
+            )
+            pg_now = await self.payment_repo.get_db_now()
+
+            if (
+                locked.reconcile_lease_token != lease_token
+                or locked.reconcile_lease_expires_at is None
+                or locked.reconcile_lease_expires_at <= pg_now
+            ):
+                if locked.status in {
+                    PayoutStatus.PAID,
+                    PayoutStatus.FAILED,
+                    PayoutStatus.REVERSED,
+                }:
+                    return PayoutReconcileResultRead(
+                        payout=DriverPayoutRead.model_validate(locked),
+                        outcome="already_terminal",
+                        detail="Payout already finalized before reconciliation commit.",
+                    )
+                raise PayoutLeaseError(
+                    "Payout reconciliation lease expired or was superseded."
+                )
+
+            locked.reconcile_lease_token = None
+            locked.reconcile_lease_expires_at = None
+
+            if locked.status not in {PayoutStatus.APPROVED, PayoutStatus.PROCESSING}:
+                return PayoutReconcileResultRead(
+                    payout=DriverPayoutRead.model_validate(locked),
+                    outcome="already_terminal",
+                    detail=f"Payout already in '{locked.status.value}' state.",
+                )
+
+            locked.reconcile_attempts += 1
+
+            if gw_result is not None:
+                target_st: str = (
+                    "paid"
+                    if gw_result.status == "processed"
+                    else (
+                        "reversed"
+                        if gw_result.status == "reversed"
+                        else ("failed" if gw_result.status == "failed" else "processing")
+                    )
+                )
+                res_kind, detail = await apply_authoritative_payout_outcome_in_tx(
+                    session=self.session,
+                    earnings_repo=self.earnings_repo,
+                    balance=balance,
+                    payout=locked,
+                    target_status=target_st,  # type: ignore[arg-type]
+                    gateway_payout_id=gw_result.payout_id,
+                    amount_paise=gw_result.amount_paise,
+                    currency=gw_result.currency,
+                    failure_reason=None if target_st in {"processing", "paid"} else "Gateway payout failed.",
+                    pg_now=pg_now,
+                )
+                await self.payout_repo.create_attempt(
+                    DriverPayoutAttempt(
+                        payout_id=locked.id,
+                        attempt_number=next_attempt_num,
+                        gateway_payout_id=gw_result.payout_id,
+                        status=(
+                            PaymentAttemptStatus.SUCCEEDED
+                            if res_kind in {"applied", "already_terminal"}
+                            and target_st in {"processing", "paid"}
+                            else PaymentAttemptStatus.FAILED
+                        ),
+                        error_code=None if res_kind != "conflicting" else "PAYOUT_CONFLICT",
+                        error_description=detail,
+                        raw_response_sanitized=gw_result.sanitized_response,
+                    )
+                )
+                if res_kind == "conflicting":
+                    return PayoutReconcileResultRead(
+                        payout=DriverPayoutRead.model_validate(locked),
+                        outcome="conflicting",
+                        detail=detail,
+                    )
+                out_literal = (
+                    "paid"
+                    if locked.status == PayoutStatus.PAID
+                    else (
+                        "reversed"
+                        if locked.status == PayoutStatus.REVERSED
+                        else (
+                            "failed"
+                            if locked.status == PayoutStatus.FAILED
+                            else "processing"
+                        )
+                    )
+                )
+                return PayoutReconcileResultRead(
+                    payout=DriverPayoutRead.model_validate(locked),
+                    outcome=out_literal,  # type: ignore[arg-type]
+                    detail=detail,
+                )
+
+            if lookup_multiple:
+                locked.manual_review_required = True
+                locked.next_reconcile_at = None
+                await self.payout_repo.create_attempt(
+                    DriverPayoutAttempt(
+                        payout_id=locked.id,
+                        attempt_number=next_attempt_num,
+                        status=PaymentAttemptStatus.UNCERTAIN,
+                        error_code="MULTIPLE_GATEWAY_PAYOUTS",
+                        error_description="Multiple gateway payouts matched deterministic reference.",
+                    )
+                )
+                return PayoutReconcileResultRead(
+                    payout=DriverPayoutRead.model_validate(locked),
+                    outcome="manual_review",
+                    detail="Multiple gateway payouts matched; manual review required.",
+                )
+
+            if gw_rejected is not None:
+                locked.manual_review_required = True
+                locked.next_reconcile_at = None
+                await self.payout_repo.create_attempt(
+                    DriverPayoutAttempt(
+                        payout_id=locked.id,
+                        attempt_number=next_attempt_num,
+                        status=PaymentAttemptStatus.FAILED,
+                        error_code=gw_rejected.error_code,
+                        error_description=gw_rejected.error_description,
+                        raw_response_sanitized=gw_rejected.sanitized_response,
+                    )
+                )
+                return PayoutReconcileResultRead(
+                    payout=DriverPayoutRead.model_validate(locked),
+                    outcome="manual_review",
+                    detail=gw_rejected.error_description,
+                )
+
+            err_code = (
+                "PAYOUT_LOOKUP_EMPTY"
+                if lookup_empty
+                else (gw_uncertain.error_code if gw_uncertain else "UNCERTAIN")
+            )
+            err_desc = (
+                "No matching payout found on gateway yet; reservation retained."
+                if lookup_empty
+                else (
+                    gw_uncertain.error_description
+                    if gw_uncertain
+                    else "Gateway lookup outcome uncertain."
+                )
+            )
+            await self.payout_repo.create_attempt(
+                DriverPayoutAttempt(
+                    payout_id=locked.id,
+                    attempt_number=next_attempt_num,
+                    status=PaymentAttemptStatus.UNCERTAIN,
+                    error_code=err_code,
+                    error_description=err_desc,
+                    raw_response_sanitized=(
+                        gw_uncertain.sanitized_response if gw_uncertain else None
+                    ),
+                )
+            )
+            if locked.reconcile_attempts >= settings.PAYOUT_RECONCILE_MAX_ATTEMPTS:
+                locked.manual_review_required = True
+                locked.next_reconcile_at = None
+                return PayoutReconcileResultRead(
+                    payout=DriverPayoutRead.model_validate(locked),
+                    outcome="manual_review",
+                    detail="Maximum payout reconciliation attempts exhausted; manual review required.",
+                )
+
+            backoff_sec = min(
+                3600,
+                max(
+                    settings.PAYOUT_RECONCILE_UNCERTAIN_COOLDOWN_SECONDS,
+                    60 * (2 ** min(locked.reconcile_attempts, 6)),
+                ),
+            )
+            locked.next_reconcile_at = pg_now + timedelta(seconds=backoff_sec)
+            return PayoutReconcileResultRead(
+                payout=DriverPayoutRead.model_validate(locked),
+                outcome="uncertain",
+                detail=err_desc,
+            )
+
+
+async def reconcile_pending_payouts(
+    session: AsyncSession,
+    *,
+    gateway: PayoutGateway | None = None,
+) -> dict[str, int]:
+    """
+    Batch-reconcile eligible submitted `APPROVED`/`PROCESSING` payouts using
+    `FOR UPDATE SKIP LOCKED` claims and strict lease fencing.
+    """
+    repo = PayoutRepository(session)
+    pay_repo = PaymentRepository(session)
+
+    try:
+        pg_now = await pay_repo.get_db_now()
+        claimed = await repo.claim_due_reconciliation_payouts(
+            min_age_seconds=settings.PAYOUT_RECONCILE_MIN_AGE_SECONDS,
+            uncertain_cooldown_seconds=settings.PAYOUT_RECONCILE_UNCERTAIN_COOLDOWN_SECONDS,
+            max_attempts=settings.PAYOUT_RECONCILE_MAX_ATTEMPTS,
+            batch_size=settings.PAYOUT_RECONCILE_BATCH_SIZE,
+            lease_ttl_seconds=settings.PAYOUT_RECONCILE_LEASE_TTL_SECONDS,
+            pg_now=pg_now,
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+    counts: dict[str, int] = {
+        "claimed": len(claimed),
+        "paid": 0,
+        "processing": 0,
+        "failed": 0,
+        "reversed": 0,
+        "pending": 0,
+        "uncertain": 0,
+        "conflicting": 0,
+        "manual_review": 0,
+        "already_terminal": 0,
+        "skipped": 0,
+    }
+
+    svc = PayoutReconciliationService(session, gateway=gateway)
+    for payout_id, lease_token in claimed:
+        try:
+            res = await svc._reconcile_claimed_payout(
+                payout_id=payout_id, lease_token=lease_token
+            )
+            counts[res.outcome] = counts.get(res.outcome, 0) + 1
+        except PayoutLeaseError:
+            counts["skipped"] += 1
+        except Exception as exc:
+            logger.warning(
+                "Payout reconciliation failed for payout_id=%s: %s",
+                payout_id,
+                type(exc).__name__,
+            )
+            counts["skipped"] += 1
+
+    return counts
 
 
 def main() -> int:

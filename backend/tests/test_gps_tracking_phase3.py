@@ -73,9 +73,16 @@ async def _cleanup_async(
         async with async_session_factory() as session:
             async with session.begin():
                 from app.modules.fares.models import TripFare
+                from app.modules.payments.models import CancellationCharge
 
                 user_ids_subq = select(User.id).where(User.email.in_(normalized))
                 trip_ids_subq = select(Trip.id).where(Trip.passenger_id.in_(user_ids_subq))
+                await session.execute(
+                    delete(CancellationCharge).where(
+                        (CancellationCharge.passenger_id.in_(user_ids_subq))
+                        | (CancellationCharge.cancelled_by_user_id.in_(user_ids_subq))
+                    )
+                )
                 await session.execute(
                     delete(TripFare).where(TripFare.trip_id.in_(trip_ids_subq))
                 )

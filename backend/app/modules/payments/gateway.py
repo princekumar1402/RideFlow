@@ -132,6 +132,19 @@ class GatewayPaymentResult:
     sanitized_response: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class GatewayRefundResult:
+    """Normalized response for a single gateway refund entity."""
+
+    refund_id: str
+    payment_id: str
+    amount_paise: int
+    currency: str
+    status: str
+    sanitized_response: dict[str, Any]
+    rideflow_refund_ref: str | None = None
+
+
 class PaymentGateway(Protocol):
     """Provider-neutral interface for online payment gateway operations."""
 
@@ -198,6 +211,34 @@ class PaymentGateway(Protocol):
         signature: str,
     ) -> bool:
         """Verify webhook HMAC-SHA256 signature over exact raw body bytes."""
+        ...
+
+    async def create_refund(
+        self,
+        *,
+        payment_id: str,
+        amount_paise: int,
+        notes: dict[str, str] | None = None,
+        speed: str = "normal",
+    ) -> GatewayRefundResult:
+        """Create a full or partial refund on the external gateway."""
+        ...
+
+    async def fetch_refund(
+        self,
+        *,
+        payment_id: str,
+        refund_id: str,
+    ) -> GatewayRefundResult:
+        """Fetch a single refund by gateway payment ID and refund ID."""
+        ...
+
+    async def fetch_payment_refunds(
+        self,
+        *,
+        payment_id: str,
+    ) -> list[GatewayRefundResult]:
+        """Fetch all refunds associated with a gateway payment ID."""
         ...
 
 
@@ -693,6 +734,243 @@ class RazorpayGatewayAdapter:
         ).hexdigest()
         return hmac.compare_digest(expected, signature)
 
+    @staticmethod
+    def _parse_refund_item(
+        raw: Any, sanitized: dict[str, Any] | None
+    ) -> GatewayRefundResult:
+        if not isinstance(raw, dict):
+            raise GatewayUncertainOutcomeError(
+                "Gateway refund payload is not a JSON object.",
+                error_code="MALFORMED_RESPONSE",
+                sanitized_response=sanitized,
+            )
+        refund_id = raw.get("id")
+        payment_id = raw.get("payment_id")
+        amount = raw.get("amount")
+        currency = raw.get("currency")
+        status_val = raw.get("status")
+        if (
+            not isinstance(refund_id, str)
+            or not refund_id.strip()
+            or not isinstance(payment_id, str)
+            or not payment_id.strip()
+            or isinstance(amount, bool)
+            or not isinstance(amount, int)
+            or not isinstance(currency, str)
+            or not currency.strip()
+            or not isinstance(status_val, str)
+            or not status_val.strip()
+        ):
+            raise GatewayUncertainOutcomeError(
+                "Gateway refund payload missing required fields.",
+                error_code="MALFORMED_RESPONSE",
+                sanitized_response=sanitized,
+            )
+        notes_raw = raw.get("notes")
+        rf_ref: str | None = None
+        if isinstance(notes_raw, dict) and isinstance(
+            notes_raw.get("rideflow_refund_id"), str
+        ):
+            val = notes_raw["rideflow_refund_id"].strip()
+            if val:
+                rf_ref = val
+        return GatewayRefundResult(
+            refund_id=refund_id.strip(),
+            payment_id=payment_id.strip(),
+            amount_paise=amount,
+            currency=currency.strip().upper(),
+            status=status_val.strip().lower(),
+            rideflow_refund_ref=rf_ref,
+            sanitized_response=sanitized or {},
+        )
+
+    async def create_refund(
+        self,
+        *,
+        payment_id: str,
+        amount_paise: int,
+        notes: dict[str, str] | None = None,
+        speed: str = "normal",
+    ) -> GatewayRefundResult:
+        payload: dict[str, Any] = {"amount": amount_paise, "speed": speed}
+        if notes:
+            payload["notes"] = notes
+        try:
+            async with self._build_client() as client:
+                response = await client.post(
+                    f"/payments/{payment_id}/refund", json=payload
+                )
+        except httpx.TimeoutException as exc:
+            logger.warning("Razorpay create_refund timed out for payment_id=%s", payment_id)
+            raise GatewayUncertainOutcomeError(
+                "Gateway request timed out while creating refund.",
+                error_code="GATEWAY_TIMEOUT",
+            ) from exc
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Razorpay create_refund transport error for payment_id=%s: %s",
+                payment_id,
+                type(exc).__name__,
+            )
+            raise GatewayUncertainOutcomeError(
+                "Gateway transport error while creating refund.",
+                error_code="GATEWAY_TRANSPORT_ERROR",
+            ) from exc
+
+        try:
+            raw_json = response.json()
+        except ValueError as exc:
+            raise GatewayUncertainOutcomeError(
+                "Gateway returned a malformed JSON response while creating refund.",
+                error_code="MALFORMED_RESPONSE",
+            ) from exc
+
+        sanitized = sanitize_gateway_payload(raw_json)
+        if response.status_code >= 500:
+            raise GatewayUncertainOutcomeError(
+                f"Gateway server error (HTTP {response.status_code}).",
+                error_code=f"HTTP_{response.status_code}",
+                sanitized_response=sanitized,
+            )
+        if response.status_code >= 400:
+            err_obj = raw_json.get("error", {}) if isinstance(raw_json, dict) else {}
+            code = str(err_obj.get("code") or f"HTTP_{response.status_code}")[:64]
+            desc = str(
+                err_obj.get("description")
+                or f"Gateway rejected refund creation (HTTP {response.status_code})."
+            )[:500]
+            raise GatewayRejectedError(
+                desc,
+                error_code=code,
+                sanitized_response=sanitized,
+            )
+        return self._parse_refund_item(raw_json, sanitized)
+
+    async def fetch_refund(
+        self,
+        *,
+        payment_id: str,
+        refund_id: str,
+    ) -> GatewayRefundResult:
+        try:
+            async with self._build_client() as client:
+                response = await client.get(
+                    f"/payments/{payment_id}/refunds/{refund_id}"
+                )
+        except httpx.TimeoutException as exc:
+            raise GatewayUncertainOutcomeError(
+                "Gateway request timed out while fetching refund.",
+                error_code="GATEWAY_TIMEOUT",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise GatewayUncertainOutcomeError(
+                "Gateway transport error while fetching refund.",
+                error_code="GATEWAY_TRANSPORT_ERROR",
+            ) from exc
+
+        try:
+            raw_json = response.json()
+        except ValueError as exc:
+            raise GatewayUncertainOutcomeError(
+                "Gateway returned a malformed JSON response while fetching refund.",
+                error_code="MALFORMED_RESPONSE",
+            ) from exc
+
+        sanitized = sanitize_gateway_payload(raw_json)
+        if response.status_code >= 500:
+            raise GatewayUncertainOutcomeError(
+                f"Gateway server error (HTTP {response.status_code}).",
+                error_code=f"HTTP_{response.status_code}",
+                sanitized_response=sanitized,
+            )
+        if response.status_code >= 400:
+            err_obj = raw_json.get("error", {}) if isinstance(raw_json, dict) else {}
+            code = str(err_obj.get("code") or f"HTTP_{response.status_code}")[:64]
+            desc = str(
+                err_obj.get("description")
+                or f"Gateway rejected refund fetch (HTTP {response.status_code})."
+            )[:500]
+            raise GatewayRejectedError(
+                desc,
+                error_code=code,
+                sanitized_response=sanitized,
+            )
+        return self._parse_refund_item(raw_json, sanitized)
+
+    async def fetch_payment_refunds(
+        self,
+        *,
+        payment_id: str,
+    ) -> list[GatewayRefundResult]:
+        results: list[GatewayRefundResult] = []
+        page_size = 100
+        max_pages = 5
+
+        for page in range(max_pages):
+            skip = page * page_size
+            try:
+                async with self._build_client() as client:
+                    response = await client.get(
+                        f"/payments/{payment_id}/refunds",
+                        params={"count": page_size, "skip": skip},
+                    )
+            except httpx.TimeoutException as exc:
+                raise GatewayUncertainOutcomeError(
+                    "Gateway request timed out while fetching payment refunds.",
+                    error_code="GATEWAY_LOOKUP_TIMEOUT",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise GatewayUncertainOutcomeError(
+                    "Gateway transport error while fetching payment refunds.",
+                    error_code="GATEWAY_LOOKUP_TRANSPORT_ERROR",
+                ) from exc
+
+            try:
+                raw_json = response.json()
+            except ValueError as exc:
+                raise GatewayUncertainOutcomeError(
+                    "Gateway returned malformed JSON while fetching payment refunds.",
+                    error_code="MALFORMED_LOOKUP_RESPONSE",
+                ) from exc
+
+            sanitized = sanitize_gateway_payload(raw_json)
+            if response.status_code >= 500:
+                raise GatewayUncertainOutcomeError(
+                    f"Gateway server error (HTTP {response.status_code}).",
+                    error_code=f"HTTP_{response.status_code}",
+                    sanitized_response=sanitized,
+                )
+            if response.status_code >= 400:
+                err_obj = raw_json.get("error", {}) if isinstance(raw_json, dict) else {}
+                code = str(err_obj.get("code") or f"HTTP_{response.status_code}")[:64]
+                desc = str(
+                    err_obj.get("description")
+                    or f"Gateway rejected payment refunds fetch (HTTP {response.status_code})."
+                )[:500]
+                raise GatewayRejectedError(
+                    desc,
+                    error_code=code,
+                    sanitized_response=sanitized,
+                )
+
+            if not isinstance(raw_json, dict) or not isinstance(
+                raw_json.get("items"), list
+            ):
+                raise GatewayUncertainOutcomeError(
+                    "Gateway payment refunds response missing 'items' list.",
+                    error_code="MALFORMED_LOOKUP_RESPONSE",
+                    sanitized_response=sanitized,
+                )
+
+            items = raw_json["items"]
+            for item in items:
+                results.append(
+                    self._parse_refund_item(item, sanitize_gateway_payload(item))
+                )
+            if len(items) < page_size:
+                break
+        return results
+
 
 FakeSimulationMode = Literal[
     "success",
@@ -740,6 +1018,8 @@ class FakePaymentGatewayAdapter:
         self._orders: dict[str, GatewayOrderResult] = {}
         self._payments: dict[str, GatewayPaymentResult] = {}
         self._order_payments: dict[str, list[str]] = {}
+        self._refunds: dict[str, GatewayRefundResult] = {}
+        self._payment_refunds: dict[str, list[str]] = {}
 
     def register_payment(
         self,
@@ -950,6 +1230,128 @@ class FakePaymentGatewayAdapter:
             )
         payment_ids = self._order_payments.get(order_id, [])
         return [self._payments[pid] for pid in payment_ids if pid in self._payments]
+
+    def register_refund(
+        self,
+        *,
+        refund_id: str,
+        payment_id: str,
+        amount_paise: int,
+        currency: str = "INR",
+        status: str = "processed",
+        rideflow_refund_ref: str | None = None,
+    ) -> GatewayRefundResult:
+        """Deterministically register a fake refund for test/dev lookups."""
+        norm_status = status.strip().lower()
+        res = GatewayRefundResult(
+            refund_id=refund_id,
+            payment_id=payment_id,
+            amount_paise=amount_paise,
+            currency=currency.strip().upper(),
+            status=norm_status,
+            rideflow_refund_ref=rideflow_refund_ref,
+            sanitized_response={
+                "id": refund_id,
+                "entity": "refund",
+                "payment_id": payment_id,
+                "amount": amount_paise,
+                "currency": currency.strip().upper(),
+                "status": norm_status,
+                "notes": (
+                    {"rideflow_refund_id": rideflow_refund_ref}
+                    if rideflow_refund_ref
+                    else {}
+                ),
+            },
+        )
+        self._refunds[refund_id] = res
+        self._payment_refunds.setdefault(payment_id, []).append(refund_id)
+        return res
+
+    async def create_refund(
+        self,
+        *,
+        payment_id: str,
+        amount_paise: int,
+        notes: dict[str, str] | None = None,
+        speed: str = "normal",
+    ) -> GatewayRefundResult:
+        if self.mode == "failure":
+            raise GatewayRejectedError(
+                "Simulated fake gateway refund rejection.",
+                error_code="FAKE_REFUND_REJECTED",
+                sanitized_response={"error": {"code": "FAKE_REFUND_REJECTED"}},
+            )
+        if self.mode == "timeout":
+            raise GatewayUncertainOutcomeError(
+                "Simulated fake gateway refund timeout.",
+                error_code="FAKE_GATEWAY_TIMEOUT",
+            )
+        if self.mode == "malformed":
+            raise GatewayUncertainOutcomeError(
+                "Simulated malformed fake gateway refund response.",
+                error_code="MALFORMED_RESPONSE",
+                sanitized_response={"unexpected": "refund_payload"},
+            )
+
+        refund_id = f"rfnd_fake_{uuid.uuid4().hex[:14]}"
+        rf_ref = (notes or {}).get("rideflow_refund_id")
+        res = self.register_refund(
+            refund_id=refund_id,
+            payment_id=payment_id,
+            amount_paise=amount_paise,
+            currency="INR",
+            status="processed",
+            rideflow_refund_ref=rf_ref,
+        )
+        if self.mode == "lost_response":
+            raise GatewayUncertainOutcomeError(
+                "Simulated lost response after fake gateway created refund.",
+                error_code="FAKE_GATEWAY_LOST_RESPONSE",
+            )
+        return res
+
+    async def fetch_refund(
+        self,
+        *,
+        payment_id: str,
+        refund_id: str,
+    ) -> GatewayRefundResult:
+        if self.mode in {"timeout", "lookup_timeout"}:
+            raise GatewayUncertainOutcomeError(
+                "Simulated fake gateway timeout while fetching refund.",
+                error_code="FAKE_GATEWAY_TIMEOUT",
+            )
+        if self.mode in {"malformed", "lookup_malformed"}:
+            raise GatewayUncertainOutcomeError(
+                "Simulated malformed fake gateway refund response.",
+                error_code="MALFORMED_RESPONSE",
+            )
+        refund = self._refunds.get(refund_id)
+        if refund is None or refund.payment_id != payment_id:
+            raise GatewayRejectedError(
+                f"Fake refund '{refund_id}' not found.",
+                error_code="REFUND_NOT_FOUND",
+            )
+        return refund
+
+    async def fetch_payment_refunds(
+        self,
+        *,
+        payment_id: str,
+    ) -> list[GatewayRefundResult]:
+        if self.mode in {"timeout", "lookup_timeout"}:
+            raise GatewayUncertainOutcomeError(
+                "Simulated fake gateway timeout while fetching payment refunds.",
+                error_code="FAKE_GATEWAY_LOOKUP_TIMEOUT",
+            )
+        if self.mode in {"malformed", "lookup_malformed"}:
+            raise GatewayUncertainOutcomeError(
+                "Simulated malformed fake gateway payment refunds response.",
+                error_code="MALFORMED_LOOKUP_RESPONSE",
+            )
+        refund_ids = self._payment_refunds.get(payment_id, [])
+        return [self._refunds[rid] for rid in refund_ids if rid in self._refunds]
 
     def verify_webhook_signature(
         self,
