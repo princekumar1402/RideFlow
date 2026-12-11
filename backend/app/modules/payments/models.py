@@ -1575,3 +1575,357 @@ class DriverLedgerEntry(Base, UUIDPrimaryKeyMixin):
             "created_at",
         ),
     )
+
+
+class ReconciliationRunType(str, enum.Enum):
+    """Trigger source for a cross-system financial reconciliation sweep."""
+
+    MANUAL = "manual"
+    SCHEDULED = "scheduled"
+    CLI = "cli"
+
+
+class ReconciliationRunStatus(str, enum.Enum):
+    """Lifecycle status of a persisted `FinancialReconciliationRun`."""
+
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class DiscrepancySeverity(str, enum.Enum):
+    """Operational severity assigned to a detected financial discrepancy."""
+
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class DiscrepancyStatus(str, enum.Enum):
+    """Lifecycle status of a `FinancialDiscrepancy`."""
+
+    OPEN = "open"
+    RESOLVED = "resolved"
+    DISMISSED = "dismissed"
+
+
+class DiscrepancyCode(str, enum.Enum):
+    """Canonical cross-system financial discrepancy codes (Phase 6A)."""
+
+    COMPLETED_TRIP_MISSING_PAYMENT = "completed_trip_missing_payment"
+    PAYMENT_FARE_AMOUNT_MISMATCH = "payment_fare_amount_mismatch"
+    REFUND_TOTAL_EXCEEDS_CAPTURED = "refund_total_exceeds_captured"
+    MISSING_TRIP_EARNING_ENTRY = "missing_trip_earning_entry"
+    MISSING_REFUND_REVERSAL_ENTRY = "missing_refund_reversal_entry"
+    DRIVER_BALANCE_DRIFT = "driver_balance_drift"
+    STUCK_MANUAL_REVIEW_ITEM = "stuck_manual_review_item"
+    EXHAUSTED_WEBHOOK_EVENT = "exhausted_webhook_event"
+    CANCELLATION_CHARGE_MISMATCH = "cancellation_charge_mismatch"
+
+
+class FinancialReconciliationRun(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Persisted record of a non-dry-run cross-system reconciliation sweep."""
+
+    __tablename__ = "financial_reconciliation_runs"
+
+    run_type: Mapped[ReconciliationRunType] = mapped_column(
+        Enum(
+            ReconciliationRunType,
+            name="reconciliation_run_type",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+    )
+    status: Mapped[ReconciliationRunStatus] = mapped_column(
+        Enum(
+            ReconciliationRunStatus,
+            name="reconciliation_run_status",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        default=ReconciliationRunStatus.RUNNING,
+        server_default=text("'running'"),
+        index=True,
+    )
+    triggered_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    lookback_hours: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+    batch_size: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    summary_counts: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+    )
+    error_description: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        CheckConstraint("lookback_hours >= 1", name="lookback_hours_pos"),
+        CheckConstraint("batch_size >= 1", name="batch_size_pos"),
+        Index("ix_fin_recon_runs_started_at", "started_at"),
+    )
+
+
+class FinancialDiscrepancy(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """
+    Persistent financial discrepancy record.
+    At most one `OPEN` discrepancy may exist per `dedupe_key` (enforced via
+    partial unique index `uq_fin_discrepancies_open_dedupe`), while resolved
+    and dismissed historical rows remain immutable and allow future recurrences.
+    """
+
+    __tablename__ = "financial_discrepancies"
+
+    discrepancy_code: Mapped[DiscrepancyCode] = mapped_column(
+        Enum(
+            DiscrepancyCode,
+            name="discrepancy_code",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        index=True,
+    )
+    severity: Mapped[DiscrepancySeverity] = mapped_column(
+        Enum(
+            DiscrepancySeverity,
+            name="discrepancy_severity",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        index=True,
+    )
+    status: Mapped[DiscrepancyStatus] = mapped_column(
+        Enum(
+            DiscrepancyStatus,
+            name="discrepancy_status",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        default=DiscrepancyStatus.OPEN,
+        server_default=text("'open'"),
+        index=True,
+    )
+    entity_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+    entity_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+    dedupe_key: Mapped[str] = mapped_column(
+        String(192),
+        nullable=False,
+    )
+    occurrence_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+    )
+    first_detected_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("financial_reconciliation_runs.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    last_detected_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("financial_reconciliation_runs.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    expected_amount_paise: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+    actual_amount_paise: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+    currency: Mapped[str | None] = mapped_column(
+        String(3),
+        nullable=True,
+    )
+    details_sanitized: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+    )
+    resolved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    resolution_action: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+    resolution_reason: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+    resolution_idempotency_key: Mapped[str | None] = mapped_column(
+        String(160),
+        nullable=True,
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        CheckConstraint("occurrence_count >= 1", name="occurrence_count_pos"),
+        CheckConstraint(
+            "currency IS NULL OR char_length(currency) = 3",
+            name="currency_len",
+        ),
+        Index(
+            "uq_fin_discrepancies_open_dedupe",
+            "dedupe_key",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+        ),
+        Index(
+            "ix_fin_discrepancies_status_severity",
+            "status",
+            "severity",
+        ),
+        Index(
+            "ix_fin_discrepancies_entity",
+            "entity_type",
+            "entity_id",
+        ),
+    )
+
+
+class FinancialReconciliationRunFinding(Base, UUIDPrimaryKeyMixin):
+    """
+    Association linking each `FinancialReconciliationRun` to every
+    `FinancialDiscrepancy` it observed.
+    """
+
+    __tablename__ = "financial_reconciliation_run_findings"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("financial_reconciliation_runs.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    discrepancy_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("financial_discrepancies.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    details_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "run_id",
+            "discrepancy_id",
+            name="uq_fin_run_findings_run_disc",
+        ),
+    )
+
+
+class FinancialAuditLog(Base, UUIDPrimaryKeyMixin):
+    """
+    Append-only administrative financial audit log (Phase 6A/6B).
+    Protected against UPDATE/DELETE by PostgreSQL trigger `trg_financial_audit_logs_immutable`.
+    """
+
+    __tablename__ = "financial_audit_logs"
+
+    admin_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        index=True,
+    )
+    entity_type: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+    entity_id: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+    discrepancy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("financial_discrepancies.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(160),
+        nullable=False,
+    )
+    reason: Mapped[str] = mapped_column(
+        String(500),
+        nullable=False,
+    )
+    before_state: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+    )
+    after_state: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "char_length(btrim(reason)) >= 10",
+            name="reason_min_len",
+        ),
+        UniqueConstraint(
+            "action",
+            "entity_id",
+            "idempotency_key",
+            name="uq_fin_audit_logs_action_entity_idem",
+        ),
+        Index(
+            "ix_fin_audit_logs_entity",
+            "entity_type",
+            "entity_id",
+        ),
+    )

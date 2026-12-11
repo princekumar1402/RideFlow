@@ -157,6 +157,11 @@ class Settings(BaseSettings):
     PAYOUT_RECONCILE_BATCH_SIZE: int = 50
     PAYOUT_RECONCILE_LEASE_TTL_SECONDS: int = 60
 
+    # --- Financial Reconciliation & Audit Hardening (Milestone 10, Phase 6) ---
+    FIN_RECONCILE_DEFAULT_LOOKBACK_HOURS: int = 168
+    FIN_RECONCILE_DEFAULT_BATCH_SIZE: int = 200
+    FIN_RECONCILE_GRACE_SECONDS: int = 300
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def masked_database_url(self) -> str:
@@ -319,6 +324,9 @@ class Settings(BaseSettings):
             "PAYOUT_RECONCILE_MAX_ATTEMPTS",
             "PAYOUT_RECONCILE_BATCH_SIZE",
             "PAYOUT_RECONCILE_LEASE_TTL_SECONDS",
+            "FIN_RECONCILE_DEFAULT_LOOKBACK_HOURS",
+            "FIN_RECONCILE_DEFAULT_BATCH_SIZE",
+            "FIN_RECONCILE_GRACE_SECONDS",
         ):
             if getattr(self, positive_field) < 1:
                 raise ValueError(f"{positive_field} must be >= 1.")

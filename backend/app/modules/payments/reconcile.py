@@ -5,12 +5,15 @@ Usage (from `backend/`):
     python -m app.modules.payments.reconcile
 """
 
+import argparse
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+import json
 import logging
 import sys
+from typing import Any
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -560,26 +563,45 @@ async def reconcile_pending_payments(
     return counts
 
 
-async def run_reconcile_cli() -> dict[str, dict[str, int]]:
+async def run_reconcile_cli(
+    *,
+    dry_run: bool = False,
+    audit_only: bool = False,
+    lookback_hours: int | None = None,
+    batch_size: int | None = None,
+) -> dict[str, Any]:
     import app.modules.auth.models  # noqa: F401
     import app.modules.trips.models  # noqa: F401
+    from app.modules.payments.models import ReconciliationRunType
+    from app.modules.payments.reconciliation_audit import (
+        FinancialReconciliationDetectionService,
+    )
 
     try:
         async with async_session_factory() as session:
-            pay_counts = await reconcile_pending_payments(session)
-            ref_counts = await reconcile_pending_refunds(session)
-            pout_counts = await reconcile_pending_payouts(session)
-            logger.info(
-                "Reconciliation batch completed: payments=%s refunds=%s payouts=%s",
-                pay_counts,
-                ref_counts,
-                pout_counts,
+            result: dict[str, Any] = {"dry_run": dry_run, "audit_only": audit_only}
+            if not dry_run and not audit_only:
+                result["payments"] = await reconcile_pending_payments(session)
+                result["refunds"] = await reconcile_pending_refunds(session)
+                result["payouts"] = await reconcile_pending_payouts(session)
+
+            audit_report = await FinancialReconciliationDetectionService(
+                session
+            ).run_detection(
+                run_type=ReconciliationRunType.CLI,
+                dry_run=dry_run,
+                lookback_hours=lookback_hours,
+                batch_size=batch_size,
             )
-            return {
-                "payments": pay_counts,
-                "refunds": ref_counts,
-                "payouts": pout_counts,
+            result["audit"] = {
+                "run_id": str(audit_report.run_id) if audit_report.run_id else None,
+                "status": audit_report.status.value,
+                "lookback_hours": audit_report.lookback_hours,
+                "batch_size": audit_report.batch_size,
+                "summary_counts": audit_report.summary_counts,
             }
+            logger.info("Reconciliation batch completed: %s", result)
+            return result
     finally:
         await close_db_connection()
 
@@ -1433,13 +1455,61 @@ async def reconcile_pending_payouts(
     return counts
 
 
-def main() -> int:
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="RideFlow Payment & Cross-System Financial Reconciliation CLI"
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Execute read-only cross-system discrepancy detection with zero DB writes or gateway calls.",
+    )
+    parser.add_argument(
+        "--audit-only",
+        action="store_true",
+        help="Run cross-system discrepancy detection only without gateway reconciliation workers.",
+    )
+    parser.add_argument(
+        "--lookback-hours",
+        type=int,
+        default=None,
+        help="Lookback window in hours for discrepancy detection.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Maximum items per detection query (1..1000).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
     configure_logging()
+    args = _build_cli_parser().parse_args(argv)
     try:
-        asyncio.run(run_reconcile_cli())
+        summary = asyncio.run(
+            run_reconcile_cli(
+                dry_run=args.dry_run,
+                audit_only=args.audit_only,
+                lookback_hours=args.lookback_hours,
+                batch_size=args.batch_size,
+            )
+        )
+        print(json.dumps(summary, sort_keys=True))
         return 0
     except Exception as exc:
         logger.error("Payment reconciliation CLI failed: %s", type(exc).__name__)
+        print(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:300],
+                },
+                sort_keys=True,
+            )
+        )
         return 1
 
 

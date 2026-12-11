@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.payments.models import (
     CancellationSettlementStatus,
+    DiscrepancyCode,
+    DiscrepancySeverity,
+    DiscrepancyStatus,
     LedgerEntryType,
     PaymentMethod,
     PaymentProvider,
@@ -18,6 +21,8 @@ from app.modules.payments.models import (
     PayoutMethodVerificationStatus,
     PayoutProvider,
     PayoutStatus,
+    ReconciliationRunStatus,
+    ReconciliationRunType,
     RefundStatus,
 )
 from app.modules.rides.models import RideType
@@ -405,3 +410,149 @@ class PayoutReconcileResultRead(BaseModel):
         "already_terminal",
     ]
     detail: str | None = None
+
+
+class ReconciliationRunCreateRequest(BaseModel):
+    """Request payload for `POST /api/v1/admin/reconciliation/runs`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = False
+    lookback_hours: int | None = Field(default=None, ge=1)
+    batch_size: int | None = Field(default=None, ge=1, le=1000)
+    grace_seconds: int | None = Field(default=None, ge=0)
+
+
+class DetectedFindingRead(BaseModel):
+    """Sanitized representation of a detected discrepancy finding."""
+
+    discrepancy_code: DiscrepancyCode
+    severity: DiscrepancySeverity
+    entity_type: str
+    entity_id: str
+    dedupe_key: str
+    expected_amount_paise: int | None
+    actual_amount_paise: int | None
+    currency: str | None
+    details_sanitized: dict[str, Any]
+
+
+class ReconciliationRunExecuteResponse(BaseModel):
+    """Response for `POST /api/v1/admin/reconciliation/runs` (supports `dry_run=True`)."""
+
+    run_id: uuid.UUID | None
+    run_type: ReconciliationRunType
+    dry_run: bool
+    status: ReconciliationRunStatus
+    lookback_hours: int
+    batch_size: int
+    summary_counts: dict[str, int]
+    findings: list[DetectedFindingRead]
+
+
+class FinancialReconciliationRunFindingRead(BaseModel):
+    """Association row linking a reconciliation run to a persisted discrepancy."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    run_id: uuid.UUID
+    discrepancy_id: uuid.UUID
+    observed_at: datetime
+    details_snapshot: dict[str, Any]
+
+
+class FinancialReconciliationRunRead(BaseModel):
+    """Safe summary representation of a persisted `FinancialReconciliationRun`."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    run_type: ReconciliationRunType
+    status: ReconciliationRunStatus
+    triggered_by_user_id: uuid.UUID | None
+    lookback_hours: int
+    batch_size: int
+    started_at: datetime
+    completed_at: datetime | None
+    summary_counts: dict[str, int] | None
+    error_description: str | None
+    created_at: datetime
+
+
+class FinancialReconciliationRunDetailRead(FinancialReconciliationRunRead):
+    """Detailed reconciliation run including linked finding observations."""
+
+    findings: list[FinancialReconciliationRunFindingRead]
+
+
+class FinancialDiscrepancyRead(BaseModel):
+    """Safe representation of a `FinancialDiscrepancy`."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    discrepancy_code: DiscrepancyCode
+    severity: DiscrepancySeverity
+    status: DiscrepancyStatus
+    entity_type: str
+    entity_id: str
+    dedupe_key: str
+    occurrence_count: int
+    first_detected_run_id: uuid.UUID
+    last_detected_run_id: uuid.UUID
+    expected_amount_paise: int | None
+    actual_amount_paise: int | None
+    currency: str | None
+    details_sanitized: dict[str, Any]
+    resolved_by_user_id: uuid.UUID | None
+    resolution_action: str | None
+    resolution_reason: str | None
+    resolved_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class FinancialDiscrepancyDetailRead(FinancialDiscrepancyRead):
+    """Detailed discrepancy including per-run observation history."""
+
+    observations: list[FinancialReconciliationRunFindingRead]
+
+
+class DiscrepancyResolveRequest(BaseModel):
+    """Request payload for `POST /api/v1/admin/reconciliation/discrepancies/{id}/resolve`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal[
+        "repair_missing_earning",
+        "repair_missing_reversal",
+        "confirm_resolved",
+        "dismiss",
+    ]
+    reason: str = Field(..., min_length=10, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 10:
+            raise ValueError("reason must contain at least 10 non-whitespace characters.")
+        return cleaned
+
+
+class FinancialAuditLogRead(BaseModel):
+    """Safe append-only `FinancialAuditLog` entry representation."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    admin_user_id: uuid.UUID
+    action: str
+    entity_type: str
+    entity_id: str
+    discrepancy_id: uuid.UUID | None
+    reason: str
+    before_state: dict[str, Any] | None
+    after_state: dict[str, Any] | None
+    created_at: datetime

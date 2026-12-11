@@ -10,6 +10,7 @@ Exposes (mounted under `/api/v1/trips`):
 - GET  /api/v1/trips/{trip_id}/cancellation-charge : Retrieve cancellation charge
 """
 
+from datetime import datetime
 import uuid
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
@@ -20,6 +21,13 @@ from app.database.session import get_db_session
 from app.modules.auth.dependencies import get_current_user, require_admin, require_driver
 from app.modules.fares.cancellation import CancellationChargeService
 from app.modules.payments.earnings import EarningsService
+from app.modules.payments.models import (
+    DiscrepancyCode,
+    DiscrepancySeverity,
+    DiscrepancyStatus,
+    ReconciliationRunStatus,
+    ReconciliationRunType,
+)
 from app.modules.payments.payouts import PayoutLeaseError, PayoutService
 from app.modules.payments.reconcile import (
     PayoutReconciliationService,
@@ -27,16 +35,27 @@ from app.modules.payments.reconcile import (
     ReconciliationService,
     RefundReconciliationService,
 )
+from app.modules.payments.reconciliation_admin import FinancialReconciliationAdminService
+from app.modules.payments.reconciliation_audit import (
+    FinancialReconciliationDetectionService,
+)
 from app.modules.payments.refunds import RefundLeaseError, RefundService
 from app.modules.payments.schemas import (
     AdminLedgerAdjustmentRequest,
     CancellationChargeRead,
     CashPaymentSettleRequest,
     CashRefundRequest,
+    DetectedFindingRead,
+    DiscrepancyResolveRequest,
     DriverEarningsSummaryRead,
     DriverLedgerEntryRead,
     DriverPayoutMethodRead,
     DriverPayoutRead,
+    FinancialAuditLogRead,
+    FinancialDiscrepancyDetailRead,
+    FinancialDiscrepancyRead,
+    FinancialReconciliationRunDetailRead,
+    FinancialReconciliationRunRead,
     OnlinePaymentInitiateRequest,
     PaymentInitiateResponse,
     PaymentRead,
@@ -47,6 +66,8 @@ from app.modules.payments.schemas import (
     PayoutMethodVerifyRequest,
     PayoutReconcileResultRead,
     ReconciliationResultRead,
+    ReconciliationRunCreateRequest,
+    ReconciliationRunExecuteResponse,
     RefundCreateRequest,
     RefundRead,
     RefundReconcileResultRead,
@@ -97,6 +118,20 @@ def get_payout_reconciliation_service(
 ) -> PayoutReconciliationService:
     """Provide a PayoutReconciliationService bound to the request's AsyncSession."""
     return PayoutReconciliationService(session)
+
+
+def get_reconciliation_detection_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> FinancialReconciliationDetectionService:
+    """Provide a FinancialReconciliationDetectionService bound to the request's AsyncSession."""
+    return FinancialReconciliationDetectionService(session)
+
+
+def get_reconciliation_admin_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> FinancialReconciliationAdminService:
+    """Provide a FinancialReconciliationAdminService bound to the request's AsyncSession."""
+    return FinancialReconciliationAdminService(session)
 
 
 def get_payment_service(
@@ -1059,5 +1094,264 @@ async def admin_reconcile_payout(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.post(
+    "/reconciliation/runs",
+    response_model=ReconciliationRunExecuteResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Trigger bounded cross-system financial reconciliation (supports dry_run)",
+    responses={
+        200: {"description": "Dry-run reconciliation completed with zero database writes"},
+        201: {"description": "Persisted reconciliation run completed"},
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        422: {"description": "Invalid lookback_hours, batch_size, or grace_seconds"},
+    },
+)
+async def admin_trigger_reconciliation_run(
+    response: Response,
+    payload: ReconciliationRunCreateRequest | None = Body(default=None),
+    admin_user: User = Depends(require_admin),
+    detection_service: FinancialReconciliationDetectionService = Depends(
+        get_reconciliation_detection_service
+    ),
+) -> ReconciliationRunExecuteResponse:
+    req = payload or ReconciliationRunCreateRequest()
+    try:
+        report = await detection_service.run_detection(
+            run_type=ReconciliationRunType.MANUAL,
+            triggered_by_user_id=admin_user.id,
+            dry_run=req.dry_run,
+            lookback_hours=req.lookback_hours,
+            batch_size=req.batch_size,
+            grace_seconds=req.grace_seconds,
+        )
+        if req.dry_run:
+            response.status_code = status.HTTP_200_OK
+        return ReconciliationRunExecuteResponse(
+            run_id=report.run_id,
+            run_type=report.run_type,
+            dry_run=report.dry_run,
+            status=report.status,
+            lookback_hours=report.lookback_hours,
+            batch_size=report.batch_size,
+            summary_counts=report.summary_counts,
+            findings=[
+                DetectedFindingRead(
+                    discrepancy_code=f.discrepancy_code,
+                    severity=f.severity,
+                    entity_type=f.entity_type,
+                    entity_id=f.entity_id,
+                    dedupe_key=f.dedupe_key,
+                    expected_amount_paise=f.expected_amount_paise,
+                    actual_amount_paise=f.actual_amount_paise,
+                    currency=f.currency,
+                    details_sanitized=f.details_sanitized,
+                )
+                for f in report.findings
+            ],
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/reconciliation/runs",
+    response_model=list[FinancialReconciliationRunRead],
+    status_code=status.HTTP_200_OK,
+    summary="List paginated financial reconciliation run history",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+    },
+)
+async def admin_list_reconciliation_runs(
+    run_status: ReconciliationRunStatus | None = None,
+    run_type: ReconciliationRunType | None = None,
+    started_from: datetime | None = None,
+    started_to: datetime | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    admin_user: User = Depends(require_admin),
+    admin_service: FinancialReconciliationAdminService = Depends(
+        get_reconciliation_admin_service
+    ),
+) -> list[FinancialReconciliationRunRead]:
+    try:
+        return await admin_service.list_runs(
+            current_user=admin_user,
+            status=run_status,
+            run_type=run_type,
+            started_from=started_from,
+            started_to=started_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/reconciliation/runs/{run_id}",
+    response_model=FinancialReconciliationRunDetailRead,
+    status_code=status.HTTP_200_OK,
+    summary="Inspect a financial reconciliation run and its observed findings",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Reconciliation run not found"},
+    },
+)
+async def admin_get_reconciliation_run(
+    run_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    admin_service: FinancialReconciliationAdminService = Depends(
+        get_reconciliation_admin_service
+    ),
+) -> FinancialReconciliationRunDetailRead:
+    try:
+        return await admin_service.get_run_detail(
+            current_user=admin_user, run_id=run_id
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/reconciliation/discrepancies",
+    response_model=list[FinancialDiscrepancyRead],
+    status_code=status.HTTP_200_OK,
+    summary="List and filter detected financial discrepancies",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+    },
+)
+async def admin_list_discrepancies(
+    disc_status: DiscrepancyStatus | None = None,
+    severity: DiscrepancySeverity | None = None,
+    discrepancy_code: DiscrepancyCode | None = None,
+    entity_type: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    admin_user: User = Depends(require_admin),
+    admin_service: FinancialReconciliationAdminService = Depends(
+        get_reconciliation_admin_service
+    ),
+) -> list[FinancialDiscrepancyRead]:
+    try:
+        return await admin_service.list_discrepancies(
+            current_user=admin_user,
+            status=disc_status,
+            severity=severity,
+            discrepancy_code=discrepancy_code,
+            entity_type=entity_type,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/reconciliation/discrepancies/{discrepancy_id}",
+    response_model=FinancialDiscrepancyDetailRead,
+    status_code=status.HTTP_200_OK,
+    summary="Inspect detailed discrepancy evidence, history, and resolution metadata",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Discrepancy not found"},
+    },
+)
+async def admin_get_discrepancy(
+    discrepancy_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    admin_service: FinancialReconciliationAdminService = Depends(
+        get_reconciliation_admin_service
+    ),
+) -> FinancialDiscrepancyDetailRead:
+    try:
+        return await admin_service.get_discrepancy_detail(
+            current_user=admin_user, discrepancy_id=discrepancy_id
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.post(
+    "/reconciliation/discrepancies/{discrepancy_id}/resolve",
+    response_model=FinancialDiscrepancyRead,
+    status_code=status.HTTP_200_OK,
+    summary="Safely resolve or dismiss an OPEN financial discrepancy with audit logging",
+    responses={
+        200: {"description": "Discrepancy resolved/dismissed or idempotent replay"},
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required or separation-of-duties violation"},
+        404: {"description": "Discrepancy not found"},
+        409: {"description": "Underlying condition still exists, stale state, or idempotency mismatch"},
+        422: {"description": "Invalid Idempotency-Key or reason (< 10 chars)"},
+    },
+)
+async def admin_resolve_discrepancy(
+    discrepancy_id: uuid.UUID,
+    payload: DiscrepancyResolveRequest,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    admin_user: User = Depends(require_admin),
+    admin_service: FinancialReconciliationAdminService = Depends(
+        get_reconciliation_admin_service
+    ),
+) -> FinancialDiscrepancyRead:
+    try:
+        resolved, _created = await admin_service.resolve_discrepancy(
+            current_user=admin_user,
+            discrepancy_id=discrepancy_id,
+            idempotency_key=idempotency_key,
+            payload=payload,
+        )
+        return resolved
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/reconciliation/audit-logs",
+    response_model=list[FinancialAuditLogRead],
+    status_code=status.HTTP_200_OK,
+    summary="List append-only administrative financial audit logs",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+    },
+)
+async def admin_list_financial_audit_logs(
+    action: str | None = None,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+    admin_user_id: uuid.UUID | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    admin_user: User = Depends(require_admin),
+    admin_service: FinancialReconciliationAdminService = Depends(
+        get_reconciliation_admin_service
+    ),
+) -> list[FinancialAuditLogRead]:
+    try:
+        return await admin_service.list_audit_logs(
+            current_user=admin_user,
+            action=action,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            admin_user_id=admin_user_id,
+            limit=limit,
+            offset=offset,
+        )
     except PaymentError as exc:
         _raise_payment_http_error(exc)
