@@ -181,6 +181,14 @@ class RideService:
                     expires_at=expires_at,
                 )
                 await self.session.refresh(ride)
+                from app.modules.notifications.events import emit_ride_requested_in_tx
+
+                await emit_ride_requested_in_tx(
+                    self.session,
+                    passenger_id=db_user.id,
+                    ride_id=ride.id,
+                    ride_type=ride.ride_type.value,
+                )
         except IntegrityError as exc:
             raise ActiveRideAlreadyExistsError(
                 "You already have an active ride request."
@@ -313,6 +321,22 @@ class RideService:
                     )
                     if cancelled_trip is not None:
                         cancelled_trip_id = cancelled_trip.id
+                        from app.modules.drivers.repository import DriverRepository
+                        from app.modules.notifications.events import (
+                            emit_trip_cancelled_in_tx,
+                        )
+
+                        drv = await DriverRepository(self.session).get_by_id(
+                            cancelled_trip.driver_profile_id
+                        )
+                        await emit_trip_cancelled_in_tx(
+                            self.session,
+                            passenger_id=cancelled_trip.passenger_id,
+                            driver_user_id=drv.user_id if drv else None,
+                            trip_id=cancelled_trip.id,
+                            reason=payload.cancellation_reason
+                            or "Ride request cancelled by passenger",
+                        )
                 await self.session.refresh(ride)
 
         if expired_conflict:

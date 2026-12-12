@@ -318,3 +318,31 @@ async def publish_trip_event(
             exc,
         )
         return False
+
+
+def user_notifications_pubsub_channel(user_id: uuid.UUID) -> str:
+    """Return canonical Redis Pub/Sub channel for a user's live notification stream."""
+    return f"user:notifications:{user_id}"
+
+
+async def publish_notification_event(
+    channel_name: str,
+    payload: dict[str, Any],
+) -> None:
+    """
+    Publish a durable notification outbox payload to Redis Pub/Sub.
+
+    Raises:
+    - `ValueError` / `TypeError` for permanent channel/payload serialization errors.
+    - `RuntimeError` / `RedisError` / `OSError` for transient Redis unavailability.
+    """
+    if not isinstance(channel_name, str) or not channel_name.startswith("user:notifications:"):
+        raise ValueError(f"Invalid notification Pub/Sub channel: {channel_name!r}")
+    if not isinstance(payload, dict) or not payload.get("notification_id"):
+        raise ValueError("Notification outbox payload must include 'notification_id'.")
+
+    serialized = json.dumps(payload, allow_nan=False)
+    client = await get_redis_client()
+    if client is None:
+        raise RuntimeError("Redis client is unavailable.")
+    await client.publish(channel_name, serialized)

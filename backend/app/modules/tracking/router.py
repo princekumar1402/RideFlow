@@ -27,6 +27,8 @@ from app.modules.drivers.service import (
     InactiveDriverAccountError,
     InvalidLocationTelemetryError,
 )
+from app.modules.notifications.manager import notification_connection_manager
+from app.modules.notifications.service import NotificationService
 from app.modules.tracking.manager import trip_connection_manager
 from app.modules.tracking.schemas import (
     WsTicketPurpose,
@@ -372,3 +374,96 @@ async def trip_tracking_websocket(
         logger.debug("Trip tracking WS closed for trip_id=%s: %s", trip_id, exc)
     finally:
         await trip_connection_manager.unsubscribe(trip_id, websocket)
+
+
+@router.websocket("/notifications")
+async def user_notifications_websocket(websocket: WebSocket) -> None:
+    """
+    Authenticated single-use-ticket WebSocket for real-time user notifications.
+    Resolves user identity exclusively from the consumed ticket, sends an initial
+    unread snapshot from PostgreSQL, subscribes to `user:notifications:{user_id}`,
+    and handles heartbeats and clean disconnect cleanup.
+    """
+    ticket = websocket.query_params.get("ticket")
+    if not ticket:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    try:
+        async with async_session_factory() as session:
+            ticket_svc = WsTicketService(session)
+            claims = await ticket_svc.consume_ticket(
+                raw_ticket=ticket,
+                expected_purpose=WsTicketPurpose.USER_NOTIFICATIONS,
+                expected_trip_id=None,
+            )
+            user = await ticket_svc.user_repo.get_by_id(claims.user_id)
+            if user is None or not user.is_active:
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+    except WsTicketServiceUnavailableError:
+        await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
+        return
+    except Exception:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    await websocket.accept()
+
+    # Subscribe to Redis Pub/Sub and wait for SUBSCRIBE readiness BEFORE querying
+    # the PostgreSQL snapshot so no live events are missed in the gap.
+    subscribed = await notification_connection_manager.subscribe(
+        claims.user_id, websocket
+    )
+    if not subscribed:
+        await websocket.send_json({"type": "status", "realtime_available": False})
+        await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
+        return
+
+    try:
+        async with async_session_factory() as session:
+            snapshot_page = await NotificationService(session).list_my_notifications(
+                current_user=user,
+                unread_only=True,
+                limit=20,
+                offset=0,
+            )
+        snapshot_frame = {
+            "version": "1.0",
+            "type": "notification_snapshot",
+            "unread_count": snapshot_page.unread_count,
+            "items": [item.model_dump(mode="json") for item in snapshot_page.items],
+        }
+        await websocket.send_json(snapshot_frame)
+
+        awaiting_pong = False
+        while True:
+            wait_timeout = (
+                settings.TRACKING_WS_HEARTBEAT_TIMEOUT_SECONDS
+                if awaiting_pong
+                else settings.TRACKING_WS_HEARTBEAT_INTERVAL_SECONDS
+            )
+            try:
+                raw_text = await asyncio.wait_for(
+                    websocket.receive_text(),
+                    timeout=wait_timeout,
+                )
+                awaiting_pong = False
+                try:
+                    msg = json.loads(raw_text)
+                    if isinstance(msg, dict) and msg.get("type") == "ping":
+                        await websocket.send_json({"type": "pong"})
+                except ValueError:
+                    pass
+            except asyncio.TimeoutError:
+                if awaiting_pong:
+                    await websocket.close(code=1001)
+                    break
+                await websocket.send_json({"type": "heartbeat"})
+                awaiting_pong = True
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.debug("Notification WS closed for user_id=%s: %s", claims.user_id, exc)
+    finally:
+        await notification_connection_manager.unsubscribe(claims.user_id, websocket)

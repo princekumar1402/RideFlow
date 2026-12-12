@@ -465,6 +465,14 @@ class TripService:
             await self.trip_repo.mark_accepted(trip, accepted_at=now)
             await self.session.flush()
             await self.session.refresh(trip)
+            from app.modules.notifications.events import emit_driver_assigned_in_tx
+
+            await emit_driver_assigned_in_tx(
+                self.session,
+                passenger_id=trip.passenger_id,
+                trip_id=trip.id,
+                ride_id=trip.ride_request_id,
+            )
 
         logger.info(
             "Driver accepted trip id=%s driver_profile_id=%s ride_id=%s",
@@ -542,6 +550,14 @@ class TripService:
             driver_profile.availability_status = DriverAvailabilityStatus.ON_TRIP
             await self.session.flush()
             await self.session.refresh(trip)
+            from app.modules.notifications.events import emit_trip_started_in_tx
+
+            await emit_trip_started_in_tx(
+                self.session,
+                passenger_id=trip.passenger_id,
+                driver_user_id=driver_profile.user_id,
+                trip_id=trip.id,
+            )
 
         logger.info(
             "Driver started trip id=%s driver_profile_id=%s ride_id=%s",
@@ -633,7 +649,7 @@ class TripService:
             await self.session.flush()
             from app.modules.fares.service import FareService
 
-            await FareService(self.session).finalize_trip_fare(
+            finalized_fare = await FareService(self.session).finalize_trip_fare(
                 trip=trip,
                 ride=ride,
                 finalized_at=now,
@@ -644,6 +660,16 @@ class TripService:
                 trip_id=trip.id
             )
             await self.session.refresh(trip)
+            from app.modules.notifications.events import emit_trip_completed_in_tx
+
+            await emit_trip_completed_in_tx(
+                self.session,
+                passenger_id=trip.passenger_id,
+                driver_user_id=driver_profile.user_id,
+                trip_id=trip.id,
+                total_amount_paise=finalized_fare.total_amount_paise,
+                currency=finalized_fare.currency,
+            )
 
         logger.info(
             "Driver completed trip id=%s driver_profile_id=%s ride_id=%s",
@@ -765,6 +791,15 @@ class TripService:
 
             await self.session.flush()
             await self.session.refresh(trip)
+            from app.modules.notifications.events import emit_trip_cancelled_in_tx
+
+            await emit_trip_cancelled_in_tx(
+                self.session,
+                passenger_id=trip.passenger_id,
+                driver_user_id=driver_profile.user_id,
+                trip_id=trip.id,
+                reason=reason,
+            )
 
         logger.info(
             "Cancelled trip id=%s driver_profile_id=%s ride_id=%s",

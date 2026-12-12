@@ -296,6 +296,17 @@ class EarningsService:
             entry=new_entry,
             is_earning_entry=True,
         )
+        if created and persisted.entry_type == LedgerEntryType.TRIP_EARNING_CREDIT:
+            from app.modules.notifications.events import emit_earnings_credited_in_tx
+
+            await emit_earnings_credited_in_tx(
+                self.session,
+                driver_user_id=driver_profile.user_id,
+                ledger_entry_id=persisted.id,
+                trip_id=trip.id,
+                amount_paise=persisted.amount_paise,
+                currency=persisted.currency,
+            )
         return ("recorded" if created else "already_recorded"), persisted
 
     async def record_refund_reversal_in_tx(

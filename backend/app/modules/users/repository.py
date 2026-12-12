@@ -33,7 +33,7 @@ class UserRepository:
         stmt = (
             select(User)
             .where(User.id == user_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         result = await self.session.execute(stmt)
@@ -68,6 +68,16 @@ class UserRepository:
         self.session.add(user)
         await self.session.flush()
         return user
+
+    async def list_active_admin_ids(self) -> list[uuid.UUID]:
+        """Return all active ADMIN user IDs ordered deterministically."""
+        stmt = (
+            select(User.id)
+            .where(User.role == UserRole.ADMIN, User.is_active.is_(True))
+            .order_by(User.created_at.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
 
 
 class PassengerProfileRepository:

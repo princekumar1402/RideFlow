@@ -9,7 +9,7 @@ from alembic import context
 from geoalchemy2 import alembic_helpers
 
 # Import application settings and declarative models metadata
-from app.core.config import settings
+from app.core.config import settings, validate_test_database_url
 from app.database.base import Base
 # Ensure all models are imported so their metadata is registered with Base
 import app.database.models  # noqa: F401
@@ -24,6 +24,7 @@ import app.modules.trips.models  # noqa: F401
 import app.modules.tracking.models  # noqa: F401
 import app.modules.fares.models  # noqa: F401
 import app.modules.payments.models  # noqa: F401
+import app.modules.notifications.models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -34,8 +35,13 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Set SQLAlchemy URL dynamically from application settings (avoids hardcoding in alembic.ini)
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# Set SQLAlchemy URL dynamically from application settings (avoids hardcoding in alembic.ini).
+# In test mode, require an explicit isolated TEST_DATABASE_URL and never fall back to dev.
+if settings.APP_ENV.strip().lower() in {"test", "testing"}:
+    alembic_db_url = validate_test_database_url(settings.TEST_DATABASE_URL)
+else:
+    alembic_db_url = settings.DATABASE_URL
+config.set_main_option("sqlalchemy.url", alembic_db_url)
 
 # add your model's MetaData object here for 'autogenerate' support
 target_metadata = Base.metadata

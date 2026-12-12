@@ -13,6 +13,10 @@ from app.modules.auth.router import router as auth_router
 from app.modules.dispatch.router import router as dispatch_router
 from app.modules.drivers.router import router as drivers_router
 from app.modules.fares.router import router as fares_router
+from app.modules.notifications.router import (
+    admin_notifications_router,
+    router as notifications_router,
+)
 from app.modules.payments.router import (
     admin_payment_router,
     driver_earnings_router,
@@ -66,4 +70,14 @@ api_router.include_router(
 api_router.include_router(refunds_router, prefix="", tags=["refunds"])
 api_router.include_router(
     driver_earnings_router, prefix="/drivers", tags=["driver-earnings"]
+)
+
+# Notifications (Milestone 11, Checkpoint 11C & 11F)
+api_router.include_router(
+    notifications_router, prefix="/notifications", tags=["notifications"]
+)
+api_router.include_router(
+    admin_notifications_router,
+    prefix="/admin/notifications",
+    tags=["admin-notifications"],
 )

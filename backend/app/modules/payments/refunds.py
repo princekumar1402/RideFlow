@@ -424,6 +424,19 @@ class RefundService:
                                 status=PaymentAttemptStatus.INITIATED,
                             )
                         )
+                        from app.modules.notifications.events import (
+                            emit_refund_event_in_tx,
+                        )
+
+                        await emit_refund_event_in_tx(
+                            self.session,
+                            passenger_id=new_refund.passenger_id,
+                            refund_id=new_refund.id,
+                            payment_id=new_refund.payment_id,
+                            amount_paise=new_refund.amount_paise,
+                            currency=new_refund.currency,
+                            event_type="refund.initiated",
+                        )
                 except IntegrityError as exc:
                     raise PaymentStateConflictError(
                         "Concurrent refund creation conflict; retry request."
@@ -564,6 +577,27 @@ class RefundService:
                             await EarningsService(self.session).record_refund_reversal_in_tx(
                                 payment=payment, refund=refund
                             )
+                        if refund.status in {
+                            RefundStatus.SUCCEEDED,
+                            RefundStatus.FAILED,
+                        }:
+                            from app.modules.notifications.events import (
+                                emit_refund_event_in_tx,
+                            )
+
+                            await emit_refund_event_in_tx(
+                                self.session,
+                                passenger_id=refund.passenger_id,
+                                refund_id=refund.id,
+                                payment_id=refund.payment_id,
+                                amount_paise=refund.amount_paise,
+                                currency=refund.currency,
+                                event_type=(
+                                    "refund.succeeded"
+                                    if refund.status == RefundStatus.SUCCEEDED
+                                    else "refund.failed"
+                                ),
+                            )
                         result_tuple = (
                             RefundRead.model_validate(refund),
                             (action_mode == "submit_create"),
@@ -578,6 +612,17 @@ class RefundService:
                         amount_paise=None,
                         currency=None,
                         pg_now=pg_now,
+                    )
+                    from app.modules.notifications.events import emit_refund_event_in_tx
+
+                    await emit_refund_event_in_tx(
+                        self.session,
+                        passenger_id=refund.passenger_id,
+                        refund_id=refund.id,
+                        payment_id=refund.payment_id,
+                        amount_paise=refund.amount_paise,
+                        currency=refund.currency,
+                        event_type="refund.failed",
                     )
                     await self.refund_repo.create_attempt(
                         RefundAttempt(
@@ -595,6 +640,19 @@ class RefundService:
                 elif lookup_multiple:
                     refund.manual_review_required = True
                     refund.next_reconcile_at = None
+                    from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                    await emit_admin_alert_in_tx(
+                        self.session,
+                        event_type="alert.refund_manual_review",
+                        idempotency_key=f"alert.refund_mr:{refund.id}",
+                        context={
+                            "refund_id": str(refund.id),
+                            "payment_id": str(refund.payment_id),
+                        },
+                        source_entity_type="refund",
+                        source_entity_id=str(refund.id),
+                    )
                     await self.refund_repo.create_attempt(
                         RefundAttempt(
                             refund_id=refund.id,
@@ -750,6 +808,17 @@ class RefundService:
 
             await EarningsService(self.session).record_refund_reversal_in_tx(
                 payment=payment, refund=refund
+            )
+            from app.modules.notifications.events import emit_refund_event_in_tx
+
+            await emit_refund_event_in_tx(
+                self.session,
+                passenger_id=refund.passenger_id,
+                refund_id=refund.id,
+                payment_id=refund.payment_id,
+                amount_paise=refund.amount_paise,
+                currency=refund.currency,
+                event_type="refund.succeeded",
             )
             await self.session.flush()
             await self.session.refresh(refund)

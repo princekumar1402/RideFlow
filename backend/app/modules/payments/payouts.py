@@ -696,6 +696,18 @@ class PayoutService:
                         status=PaymentAttemptStatus.INITIATED,
                     )
                 )
+                from app.modules.notifications.events import emit_payout_event_in_tx
+
+                drv_profile = await self.driver_repo.get_by_id(payout.driver_profile_id)
+                if drv_profile is not None:
+                    await emit_payout_event_in_tx(
+                        self.session,
+                        driver_user_id=drv_profile.user_id,
+                        payout_id=payout.id,
+                        amount_paise=payout.amount_paise,
+                        currency=payout.currency,
+                        event_type="payout.initiated",
+                    )
                 amount_paise = payout.amount_paise
                 currency = payout.currency
                 fund_token = method.provider_fund_account_token
@@ -814,10 +826,60 @@ class PayoutService:
                         )
                     )
                     if outcome == "conflicting":
+                        from app.modules.notifications.events import (
+                            emit_admin_alert_in_tx,
+                        )
+
+                        await emit_admin_alert_in_tx(
+                            self.session,
+                            event_type="alert.payout_manual_review",
+                            idempotency_key=f"alert.payout_mr:{payout.id}",
+                            context={"payout_id": str(payout.id)},
+                            source_entity_type="driver_payout",
+                            source_entity_id=str(payout.id),
+                        )
                         post_tx_error = PaymentStateConflictError(
                             detail or "Payout conflict."
                         )
                     else:
+                        if outcome == "applied" and payout.status in {
+                            PayoutStatus.PAID,
+                            PayoutStatus.FAILED,
+                            PayoutStatus.REVERSED,
+                        }:
+                            from app.modules.notifications.events import (
+                                emit_admin_alert_in_tx,
+                                emit_payout_event_in_tx,
+                            )
+
+                            drv_p = await self.driver_repo.get_by_id(
+                                payout.driver_profile_id
+                            )
+                            if drv_p is not None:
+                                await emit_payout_event_in_tx(
+                                    self.session,
+                                    driver_user_id=drv_p.user_id,
+                                    payout_id=payout.id,
+                                    amount_paise=payout.amount_paise,
+                                    currency=payout.currency,
+                                    event_type=(
+                                        "payout.paid"
+                                        if payout.status == PayoutStatus.PAID
+                                        else "payout.failed"
+                                    ),
+                                )
+                            if payout.status in {
+                                PayoutStatus.FAILED,
+                                PayoutStatus.REVERSED,
+                            }:
+                                await emit_admin_alert_in_tx(
+                                    self.session,
+                                    event_type="alert.payout_failed",
+                                    idempotency_key=f"alert.payout_failed:{payout.id}",
+                                    context={"payout_id": str(payout.id)},
+                                    source_entity_type="driver_payout",
+                                    source_entity_id=str(payout.id),
+                                )
                         result_read = DriverPayoutRead.model_validate(payout)
                 elif gw_rejected is not None:
                     await apply_authoritative_payout_outcome_in_tx(
@@ -842,12 +904,45 @@ class PayoutService:
                             raw_response_sanitized=gw_rejected.sanitized_response,
                         )
                     )
+                    from app.modules.notifications.events import (
+                        emit_admin_alert_in_tx,
+                        emit_payout_event_in_tx,
+                    )
+
+                    drv_rej = await self.driver_repo.get_by_id(payout.driver_profile_id)
+                    if drv_rej is not None:
+                        await emit_payout_event_in_tx(
+                            self.session,
+                            driver_user_id=drv_rej.user_id,
+                            payout_id=payout.id,
+                            amount_paise=payout.amount_paise,
+                            currency=payout.currency,
+                            event_type="payout.failed",
+                        )
+                    await emit_admin_alert_in_tx(
+                        self.session,
+                        event_type="alert.payout_failed",
+                        idempotency_key=f"alert.payout_failed:{payout.id}",
+                        context={"payout_id": str(payout.id)},
+                        source_entity_type="driver_payout",
+                        source_entity_id=str(payout.id),
+                    )
                     post_tx_error = PaymentGatewayRejectedError(
                         gw_rejected.error_description
                     )
                 elif lookup_multiple:
                     payout.manual_review_required = True
                     payout.next_reconcile_at = None
+                    from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                    await emit_admin_alert_in_tx(
+                        self.session,
+                        event_type="alert.payout_manual_review",
+                        idempotency_key=f"alert.payout_mr:{payout.id}",
+                        context={"payout_id": str(payout.id)},
+                        source_entity_type="driver_payout",
+                        source_entity_id=str(payout.id),
+                    )
                     await self.payout_repo.create_attempt(
                         DriverPayoutAttempt(
                             payout_id=payout.id,

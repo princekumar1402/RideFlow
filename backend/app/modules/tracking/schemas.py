@@ -15,6 +15,7 @@ class WsTicketPurpose(str, enum.Enum):
 
     DRIVER_LOCATION = "driver_location"
     TRIP_TRACKING = "trip_tracking"
+    USER_NOTIFICATIONS = "user_notifications"
 
 
 class WsTicketRequest(BaseModel):
@@ -31,6 +32,8 @@ class WsTicketRequest(BaseModel):
             raise ValueError("trip_id is required when purpose is 'trip_tracking'.")
         if self.purpose == WsTicketPurpose.DRIVER_LOCATION and self.trip_id is not None:
             raise ValueError("trip_id must not be set when purpose is 'driver_location'.")
+        if self.purpose == WsTicketPurpose.USER_NOTIFICATIONS and self.trip_id is not None:
+            raise ValueError("trip_id must not be set when purpose is 'user_notifications'.")
         return self
 
 

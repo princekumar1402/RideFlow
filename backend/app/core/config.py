@@ -21,6 +21,56 @@ _UNSAFE_SECRET_KEYS = frozenset(
 )
 
 
+_LOCAL_TEST_DB_HOSTS = frozenset(
+    {"localhost", "127.0.0.1", "::1", "postgres", "rideflow_postgres"}
+)
+
+
+def validate_test_database_url(
+    url: str | None,
+    *,
+    dev_url: str | None = None,
+) -> str:
+    """
+    Strictly validate that a test database URL is explicitly configured,
+    targets a local dedicated test database (e.g. `rideflow_test`), and never
+    points to development, staging, or production databases.
+    """
+    if not url or not url.strip():
+        raise ValueError(
+            "TEST_DATABASE_URL must be explicitly set for test execution; "
+            "falling back to DATABASE_URL is forbidden."
+        )
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    if not parsed.scheme.startswith("postgresql"):
+        raise ValueError("TEST_DATABASE_URL must use a PostgreSQL scheme.")
+    host = (parsed.hostname or "").strip().lower()
+    if host not in _LOCAL_TEST_DB_HOSTS:
+        raise ValueError(
+            f"TEST_DATABASE_URL host '{host}' is not an allowed local test host; "
+            "remote/staging/production hosts are rejected."
+        )
+    db_name = parsed.path.lstrip("/")
+    if not db_name or not db_name.endswith("_test") or db_name in {
+        "rideflow",
+        "prod",
+        "production",
+        "staging",
+    }:
+        raise ValueError(
+            f"TEST_DATABASE_URL database '{db_name}' must be a dedicated '*_test' "
+            "database (expected 'rideflow_test')."
+        )
+    if dev_url:
+        dev_db = urlparse(dev_url.strip()).path.lstrip("/")
+        if db_name == dev_db:
+            raise ValueError(
+                f"TEST_DATABASE_URL database '{db_name}' cannot match development DATABASE_URL."
+            )
+    return cleaned
+
+
 class Settings(BaseSettings):
     # --- Application metadata ---
     APP_TITLE: str = "RideFlow API"
@@ -47,6 +97,8 @@ class Settings(BaseSettings):
     DATABASE_URL_SYNC: str = (
         "postgresql://rideflow_user:change-me-strong-password@localhost:5436/rideflow"
     )
+    TEST_DATABASE_URL: str | None = None
+    TEST_DATABASE_URL_SYNC: str | None = None
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 10
     DB_POOL_TIMEOUT: int = 30
@@ -162,6 +214,30 @@ class Settings(BaseSettings):
     FIN_RECONCILE_DEFAULT_BATCH_SIZE: int = 200
     FIN_RECONCILE_GRACE_SECONDS: int = 300
 
+    # --- Notifications System (Milestone 11) ---
+    NOTIFICATION_EMAIL_PROVIDER: str | None = None  # None -> "fake" in dev/test, "disabled" in prod/staging
+    NOTIFICATION_FAKE_EMAIL_ENABLED: bool | None = None
+    NOTIFICATION_EMAIL_DELIVERY_ENABLED: bool = False  # Global kill switch; worker skips when False
+    NOTIFICATION_EMAIL_ALLOW_REAL_SENDING: bool = False  # Explicit M14 activation gate
+    NOTIFICATION_EMAIL_BASE_URL: str = ""
+    NOTIFICATION_EMAIL_API_KEY: str = ""
+    NOTIFICATION_EMAIL_FROM_ADDRESS: str = "no-reply@rideflow.example.com"
+    NOTIFICATION_EMAIL_CONNECT_TIMEOUT_SECONDS: float = 5.0
+    NOTIFICATION_EMAIL_READ_TIMEOUT_SECONDS: float = 10.0
+    NOTIFICATION_EMAIL_SUPPORTS_IDEMPOTENCY: bool = False
+    NOTIFICATION_EMAIL_MAX_ATTEMPTS: int = 6
+    NOTIFICATION_EMAIL_RETRY_BASE_SECONDS: int = 5
+    NOTIFICATION_EMAIL_RETRY_MAX_SECONDS: int = 300
+    NOTIFICATION_WS_OUTBOX_MAX_ATTEMPTS: int = 6
+    NOTIFICATION_WS_OUTBOX_RETRY_BASE_SECONDS: int = 5
+    NOTIFICATION_WS_OUTBOX_RETRY_MAX_SECONDS: int = 300
+    NOTIFICATION_WORKER_BATCH_SIZE: int = 50
+    NOTIFICATION_WORKER_LEASE_TTL_SECONDS: int = 60
+    NOTIFICATION_RETENTION_DAYS: int = 90
+    NOTIFICATION_UNREAD_MAX_AGE_DAYS: int = 365
+    NOTIFICATION_FINANCIAL_AUDIT_RETENTION_DAYS: int = 2555
+    NOTIFICATION_PURGE_BATCH_SIZE: int = 1000
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def masked_database_url(self) -> str:
@@ -193,6 +269,9 @@ class Settings(BaseSettings):
                 )
             if self.APP_ENV.lower() == "production" and self.DEBUG:
                 raise ValueError("DEBUG must be False in production.")
+        if self.APP_ENV.strip().lower() in {"test", "testing"} and self.TEST_DATABASE_URL:
+            validate_test_database_url(self.TEST_DATABASE_URL)
+
         return self
 
     @model_validator(mode="after")
@@ -228,6 +307,9 @@ class Settings(BaseSettings):
         for field_name in non_neg_fields:
             if getattr(self, field_name) < 0:
                 raise ValueError(f"{field_name} must be >= 0.")
+        if self.APP_ENV.strip().lower() in {"test", "testing"} and self.TEST_DATABASE_URL:
+            validate_test_database_url(self.TEST_DATABASE_URL)
+
         return self
 
     @model_validator(mode="after")
@@ -296,6 +378,9 @@ class Settings(BaseSettings):
             raise ValueError(
                 "PAYMENT_FAKE_GATEWAY_ENABLED must be True when PAYMENT_PROVIDER is 'fake'."
             )
+        if self.APP_ENV.strip().lower() in {"test", "testing"} and self.TEST_DATABASE_URL:
+            validate_test_database_url(self.TEST_DATABASE_URL)
+
         return self
 
     @model_validator(mode="after")
@@ -346,6 +431,104 @@ class Settings(BaseSettings):
             raise ValueError(
                 "PAYOUT_FAKE_GATEWAY_ENABLED must be True when PAYOUT_PROVIDER is 'fake'."
             )
+        if self.APP_ENV.strip().lower() in {"test", "testing"} and self.TEST_DATABASE_URL:
+            validate_test_database_url(self.TEST_DATABASE_URL)
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_notification_settings(self) -> "Settings":
+        """Validate Milestone 11 notification settings and block fake email in prod/staging."""
+        is_prod_like = self.APP_ENV.lower() in {"production", "staging"}
+        if self.NOTIFICATION_EMAIL_PROVIDER is None:
+            self.NOTIFICATION_EMAIL_PROVIDER = "disabled" if is_prod_like else "fake"
+        else:
+            self.NOTIFICATION_EMAIL_PROVIDER = self.NOTIFICATION_EMAIL_PROVIDER.strip().lower()
+
+        if self.NOTIFICATION_EMAIL_PROVIDER not in {"fake", "http", "disabled"}:
+            raise ValueError(
+                "NOTIFICATION_EMAIL_PROVIDER must be 'fake', 'http', or 'disabled'."
+            )
+
+        if self.NOTIFICATION_FAKE_EMAIL_ENABLED is None:
+            self.NOTIFICATION_FAKE_EMAIL_ENABLED = not is_prod_like
+
+        if is_prod_like:
+            if self.NOTIFICATION_FAKE_EMAIL_ENABLED:
+                raise ValueError(
+                    "NOTIFICATION_FAKE_EMAIL_ENABLED cannot be True in production/staging."
+                )
+            if self.NOTIFICATION_EMAIL_PROVIDER == "fake":
+                raise ValueError(
+                    "NOTIFICATION_EMAIL_PROVIDER cannot be 'fake' in production/staging."
+                )
+            if self.NOTIFICATION_EMAIL_PROVIDER == "http":
+                parsed_email_url = urlparse(self.NOTIFICATION_EMAIL_BASE_URL.strip())
+                if (
+                    parsed_email_url.scheme not in {"http", "https"}
+                    or not parsed_email_url.netloc
+                    or not self.NOTIFICATION_EMAIL_API_KEY.strip()
+                ):
+                    raise ValueError(
+                        "NOTIFICATION_EMAIL_BASE_URL (valid http/https URL) and NOTIFICATION_EMAIL_API_KEY must be set when NOTIFICATION_EMAIL_PROVIDER is 'http' in production/staging."
+                    )
+        else:
+            if self.NOTIFICATION_EMAIL_ALLOW_REAL_SENDING:
+                raise ValueError(
+                    "NOTIFICATION_EMAIL_ALLOW_REAL_SENDING cannot be True in development or testing environments."
+                )
+            if (
+                self.NOTIFICATION_EMAIL_PROVIDER == "fake"
+                and not self.NOTIFICATION_FAKE_EMAIL_ENABLED
+            ):
+                raise ValueError(
+                    "NOTIFICATION_FAKE_EMAIL_ENABLED must be True when NOTIFICATION_EMAIL_PROVIDER is 'fake'."
+                )
+
+        if not (1 <= self.NOTIFICATION_EMAIL_MAX_ATTEMPTS <= 20):
+            raise ValueError("NOTIFICATION_EMAIL_MAX_ATTEMPTS must be between 1 and 20.")
+
+        for positive_float in (
+            "NOTIFICATION_EMAIL_CONNECT_TIMEOUT_SECONDS",
+            "NOTIFICATION_EMAIL_READ_TIMEOUT_SECONDS",
+        ):
+            if getattr(self, positive_float) <= 0:
+                raise ValueError(f"{positive_float} must be > 0.")
+
+        for positive_int in (
+            "NOTIFICATION_EMAIL_MAX_ATTEMPTS",
+            "NOTIFICATION_EMAIL_RETRY_BASE_SECONDS",
+            "NOTIFICATION_EMAIL_RETRY_MAX_SECONDS",
+            "NOTIFICATION_WS_OUTBOX_MAX_ATTEMPTS",
+            "NOTIFICATION_WS_OUTBOX_RETRY_BASE_SECONDS",
+            "NOTIFICATION_WS_OUTBOX_RETRY_MAX_SECONDS",
+            "NOTIFICATION_WORKER_BATCH_SIZE",
+            "NOTIFICATION_WORKER_LEASE_TTL_SECONDS",
+            "NOTIFICATION_RETENTION_DAYS",
+            "NOTIFICATION_UNREAD_MAX_AGE_DAYS",
+            "NOTIFICATION_FINANCIAL_AUDIT_RETENTION_DAYS",
+            "NOTIFICATION_PURGE_BATCH_SIZE",
+        ):
+            if getattr(self, positive_int) < 1:
+                raise ValueError(f"{positive_int} must be >= 1.")
+
+        if (
+            self.NOTIFICATION_EMAIL_RETRY_MAX_SECONDS
+            < self.NOTIFICATION_EMAIL_RETRY_BASE_SECONDS
+        ):
+            raise ValueError(
+                "NOTIFICATION_EMAIL_RETRY_MAX_SECONDS must be >= NOTIFICATION_EMAIL_RETRY_BASE_SECONDS."
+            )
+        if (
+            self.NOTIFICATION_WS_OUTBOX_RETRY_MAX_SECONDS
+            < self.NOTIFICATION_WS_OUTBOX_RETRY_BASE_SECONDS
+        ):
+            raise ValueError(
+                "NOTIFICATION_WS_OUTBOX_RETRY_MAX_SECONDS must be >= NOTIFICATION_WS_OUTBOX_RETRY_BASE_SECONDS."
+            )
+        if self.APP_ENV.strip().lower() in {"test", "testing"} and self.TEST_DATABASE_URL:
+            validate_test_database_url(self.TEST_DATABASE_URL)
+
         return self
 
     # Look for .env in current directory or parent directory (repo root).

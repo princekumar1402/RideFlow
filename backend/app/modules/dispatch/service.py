@@ -430,6 +430,16 @@ class DispatchService:
                     )
                     assigned_driver_id = driver_prof.id
                     assigned_distance = candidate.distance_meters
+                    from app.modules.notifications.events import (
+                        emit_dispatch_offer_created_in_tx,
+                    )
+
+                    await emit_dispatch_offer_created_in_tx(
+                        self.session,
+                        driver_user_id=driver_prof.user_id,
+                        dispatch_id=dispatch.id,
+                        ride_id=ride.id,
+                    )
                     break
                 except IntegrityError:
                     # Driver exclusivity partial index conflict; try next candidate
@@ -586,6 +596,29 @@ class DispatchService:
                 )
                 if cancelled_trip is not None:
                     cancelled_trip_id = cancelled_trip.id
+                    from app.modules.notifications.events import emit_trip_cancelled_in_tx
+
+                    drv_t = await self.driver_repo.get_by_id(
+                        cancelled_trip.driver_profile_id
+                    )
+                    await emit_trip_cancelled_in_tx(
+                        self.session,
+                        passenger_id=cancelled_trip.passenger_id,
+                        driver_user_id=drv_t.user_id if drv_t else None,
+                        trip_id=cancelled_trip.id,
+                        reason=payload.cancellation_reason or "Dispatch cancelled",
+                    )
+            if dispatch.driver_profile_id is not None:
+                from app.modules.notifications.events import emit_dispatch_cancelled_in_tx
+
+                drv_d = await self.driver_repo.get_by_id(dispatch.driver_profile_id)
+                if drv_d is not None:
+                    await emit_dispatch_cancelled_in_tx(
+                        self.session,
+                        driver_user_id=drv_d.user_id,
+                        dispatch_id=dispatch.id,
+                        ride_id=dispatch.ride_request_id,
+                    )
             await self.session.flush()
             await self.session.refresh(dispatch)
 

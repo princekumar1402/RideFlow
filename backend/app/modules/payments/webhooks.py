@@ -33,6 +33,7 @@ from app.modules.payments.models import (
     DriverPayout,
     Payment,
     PaymentStatus,
+    PayoutStatus,
     Refund,
     RefundStatus,
     WebhookEvent,
@@ -697,10 +698,58 @@ class WebhookService:
                         locked_ev.processing_status = WebhookProcessingStatus.FAILED
                         locked_ev.is_retryable = False
                         locked_ev.error_description = (p_detail or "Payout conflict")[:500]
+                        from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                        await emit_admin_alert_in_tx(
+                            self.session,
+                            event_type="alert.payout_manual_review",
+                            idempotency_key=f"alert.payout_mr:{locked_payout.id}",
+                            context={"payout_id": str(locked_payout.id)},
+                            source_entity_type="driver_payout",
+                            source_entity_id=str(locked_payout.id),
+                        )
                     elif p_outcome in {"already_terminal", "ignored_out_of_order"}:
                         locked_ev.processing_status = WebhookProcessingStatus.IGNORED
                         locked_ev.error_description = p_detail[:500] if p_detail else None
                     else:
+                        if locked_payout.status in {
+                            PayoutStatus.PAID,
+                            PayoutStatus.FAILED,
+                            PayoutStatus.REVERSED,
+                        }:
+                            from app.modules.notifications.events import (
+                                emit_admin_alert_in_tx,
+                                emit_payout_event_in_tx,
+                            )
+
+                            drv_wh = await self.driver_repo.get_by_id(
+                                locked_payout.driver_profile_id
+                            )
+                            if drv_wh is not None:
+                                await emit_payout_event_in_tx(
+                                    self.session,
+                                    driver_user_id=drv_wh.user_id,
+                                    payout_id=locked_payout.id,
+                                    amount_paise=locked_payout.amount_paise,
+                                    currency=locked_payout.currency,
+                                    event_type=(
+                                        "payout.paid"
+                                        if locked_payout.status == PayoutStatus.PAID
+                                        else "payout.failed"
+                                    ),
+                                )
+                            if locked_payout.status in {
+                                PayoutStatus.FAILED,
+                                PayoutStatus.REVERSED,
+                            }:
+                                await emit_admin_alert_in_tx(
+                                    self.session,
+                                    event_type="alert.payout_failed",
+                                    idempotency_key=f"alert.payout_failed:{locked_payout.id}",
+                                    context={"payout_id": str(locked_payout.id)},
+                                    source_entity_type="driver_payout",
+                                    source_entity_id=str(locked_payout.id),
+                                )
                         locked_ev.processing_status = WebhookProcessingStatus.PROCESSED
                         locked_ev.error_description = None
                     locked_ev.processed_at = pg_now
@@ -740,6 +789,27 @@ class WebhookService:
                             await EarningsService(self.session).record_refund_reversal_in_tx(
                                 payment=locked_payment, refund=locked_refund
                             )
+                        if locked_refund.status in {
+                            RefundStatus.SUCCEEDED,
+                            RefundStatus.FAILED,
+                        }:
+                            from app.modules.notifications.events import (
+                                emit_refund_event_in_tx,
+                            )
+
+                            await emit_refund_event_in_tx(
+                                self.session,
+                                passenger_id=locked_refund.passenger_id,
+                                refund_id=locked_refund.id,
+                                payment_id=locked_refund.payment_id,
+                                amount_paise=locked_refund.amount_paise,
+                                currency=locked_refund.currency,
+                                event_type=(
+                                    "refund.succeeded"
+                                    if locked_refund.status == RefundStatus.SUCCEEDED
+                                    else "refund.failed"
+                                ),
+                            )
                         locked_ev.processing_status = WebhookProcessingStatus.PROCESSED
                         locked_ev.error_description = None
                     locked_ev.processed_at = pg_now
@@ -778,6 +848,26 @@ class WebhookService:
 
                         await EarningsService(self.session).record_trip_earning_in_tx(
                             trip_id=locked_payment.trip_id
+                        )
+                    if locked_payment.status in {
+                        PaymentStatus.CAPTURED,
+                        PaymentStatus.FAILED,
+                    }:
+                        from app.modules.notifications.events import (
+                            emit_payment_outcome_in_tx,
+                        )
+
+                        await emit_payment_outcome_in_tx(
+                            self.session,
+                            passenger_id=locked_payment.passenger_id,
+                            payment_id=locked_payment.id,
+                            trip_id=locked_payment.trip_id,
+                            amount_paise=locked_payment.amount_paise,
+                            currency=locked_payment.currency,
+                            succeeded=(
+                                locked_payment.status == PaymentStatus.CAPTURED
+                            ),
+                            failure_suffix=f"wh:{locked_ev.id}",
                         )
                     locked_ev.processing_status = WebhookProcessingStatus.PROCESSED
                     locked_ev.error_description = None

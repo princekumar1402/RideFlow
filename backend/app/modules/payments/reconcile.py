@@ -16,6 +16,7 @@ import sys
 from typing import Any
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -404,6 +405,24 @@ class ReconciliationService:
                             await EarningsService(self.session).record_trip_earning_in_tx(
                                 trip_id=locked.trip_id
                             )
+                        if res.kind == "applied" and locked.status in {
+                            PaymentStatus.CAPTURED,
+                            PaymentStatus.FAILED,
+                        }:
+                            from app.modules.notifications.events import (
+                                emit_payment_outcome_in_tx,
+                            )
+
+                            await emit_payment_outcome_in_tx(
+                                self.session,
+                                passenger_id=locked.passenger_id,
+                                payment_id=locked.id,
+                                trip_id=locked.trip_id,
+                                amount_paise=locked.amount_paise,
+                                currency=locked.currency,
+                                succeeded=(locked.status == PaymentStatus.CAPTURED),
+                                failure_suffix=f"reconcile:{next_num}",
+                            )
                         await self.payment_repo.create_attempt(
                             PaymentAttempt(
                                 payment_id=locked.id,
@@ -441,6 +460,24 @@ class ReconciliationService:
 
                             await EarningsService(self.session).record_trip_earning_in_tx(
                                 trip_id=locked.trip_id
+                            )
+                        if res.kind == "applied" and locked.status in {
+                            PaymentStatus.CAPTURED,
+                            PaymentStatus.FAILED,
+                        }:
+                            from app.modules.notifications.events import (
+                                emit_payment_outcome_in_tx,
+                            )
+
+                            await emit_payment_outcome_in_tx(
+                                self.session,
+                                passenger_id=locked.passenger_id,
+                                payment_id=locked.id,
+                                trip_id=locked.trip_id,
+                                amount_paise=locked.amount_paise,
+                                currency=locked.currency,
+                                succeeded=(locked.status == PaymentStatus.CAPTURED),
+                                failure_suffix=f"reconcile:{next_num}",
                             )
                         await self.payment_repo.create_attempt(
                             PaymentAttempt(
@@ -877,6 +914,25 @@ class RefundReconciliationService:
                     await EarningsService(self.session).record_refund_reversal_in_tx(
                         payment=locked_payment, refund=locked_refund
                     )
+                if res_kind == "applied" and locked_refund.status in {
+                    RefundStatus.SUCCEEDED,
+                    RefundStatus.FAILED,
+                }:
+                    from app.modules.notifications.events import emit_refund_event_in_tx
+
+                    await emit_refund_event_in_tx(
+                        self.session,
+                        passenger_id=locked_payment.passenger_id,
+                        refund_id=locked_refund.id,
+                        payment_id=locked_refund.payment_id,
+                        amount_paise=locked_refund.amount_paise,
+                        currency=locked_refund.currency,
+                        event_type=(
+                            "refund.succeeded"
+                            if locked_refund.status == RefundStatus.SUCCEEDED
+                            else "refund.failed"
+                        ),
+                    )
                 out_literal = (
                     "succeeded"
                     if locked_refund.status == RefundStatus.SUCCEEDED
@@ -906,6 +962,20 @@ class RefundReconciliationService:
                         ),
                     )
                 )
+                from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                await emit_admin_alert_in_tx(
+                    self.session,
+                    event_type="alert.refund_manual_review",
+                    idempotency_key=f"alert.refund_manual_review:{locked_refund.id}",
+                    context={
+                        "refund_id": str(locked_refund.id),
+                        "payment_id": str(locked_refund.payment_id),
+                        "reason": "MULTIPLE_GATEWAY_REFUNDS",
+                    },
+                    source_entity_type="refund",
+                    source_entity_id=str(locked_refund.id),
+                )
                 return RefundReconcileResultRead(
                     refund=RefundRead.model_validate(locked_refund),
                     outcome="manual_review",
@@ -924,6 +994,20 @@ class RefundReconciliationService:
                         error_description=gw_rejected.error_description,
                         raw_response_sanitized=gw_rejected.sanitized_response,
                     )
+                )
+                from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                await emit_admin_alert_in_tx(
+                    self.session,
+                    event_type="alert.refund_manual_review",
+                    idempotency_key=f"alert.refund_manual_review:{locked_refund.id}",
+                    context={
+                        "refund_id": str(locked_refund.id),
+                        "payment_id": str(locked_refund.payment_id),
+                        "reason": gw_rejected.error_code or "GATEWAY_REJECTED",
+                    },
+                    source_entity_type="refund",
+                    source_entity_id=str(locked_refund.id),
                 )
                 return RefundReconcileResultRead(
                     refund=RefundRead.model_validate(locked_refund),
@@ -964,6 +1048,20 @@ class RefundReconciliationService:
             ):
                 locked_refund.manual_review_required = True
                 locked_refund.next_reconcile_at = None
+                from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                await emit_admin_alert_in_tx(
+                    self.session,
+                    event_type="alert.refund_manual_review",
+                    idempotency_key=f"alert.refund_manual_review:{locked_refund.id}",
+                    context={
+                        "refund_id": str(locked_refund.id),
+                        "payment_id": str(locked_refund.payment_id),
+                        "reason": "RECONCILE_MAX_ATTEMPTS_EXHAUSTED",
+                    },
+                    source_entity_type="refund",
+                    source_entity_id=str(locked_refund.id),
+                )
                 return RefundReconcileResultRead(
                     refund=RefundRead.model_validate(locked_refund),
                     outcome="manual_review",
@@ -1283,11 +1381,67 @@ class PayoutReconciliationService:
                     )
                 )
                 if res_kind == "conflicting":
+                    from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                    await emit_admin_alert_in_tx(
+                        self.session,
+                        event_type="alert.payout_manual_review",
+                        idempotency_key=f"alert.payout_manual_review:{locked.id}",
+                        context={
+                            "payout_id": str(locked.id),
+                            "driver_id": str(locked.driver_profile_id),
+                            "reason": "PAYOUT_CONFLICT",
+                        },
+                        source_entity_type="driver_payout",
+                        source_entity_id=str(locked.id),
+                    )
                     return PayoutReconcileResultRead(
                         payout=DriverPayoutRead.model_validate(locked),
                         outcome="conflicting",
                         detail=detail,
                     )
+                if res_kind == "applied" and locked.status in {
+                    PayoutStatus.PAID,
+                    PayoutStatus.FAILED,
+                    PayoutStatus.REVERSED,
+                }:
+                    from app.modules.drivers.models import DriverProfile
+                    from app.modules.notifications.events import (
+                        emit_admin_alert_in_tx,
+                        emit_payout_event_in_tx,
+                    )
+
+                    driver_user_id = await self.session.scalar(
+                        select(DriverProfile.user_id).where(
+                            DriverProfile.id == locked.driver_profile_id
+                        )
+                    )
+                    if driver_user_id is not None:
+                        await emit_payout_event_in_tx(
+                            self.session,
+                            driver_user_id=driver_user_id,
+                            payout_id=locked.id,
+                            amount_paise=locked.amount_paise,
+                            currency=locked.currency,
+                            event_type=(
+                                "payout.paid"
+                                if locked.status == PayoutStatus.PAID
+                                else "payout.failed"
+                            ),
+                        )
+                    if locked.status in {PayoutStatus.FAILED, PayoutStatus.REVERSED}:
+                        await emit_admin_alert_in_tx(
+                            self.session,
+                            event_type="alert.payout_failed",
+                            idempotency_key=f"alert.payout_failed:{locked.id}",
+                            context={
+                                "payout_id": str(locked.id),
+                                "driver_id": str(locked.driver_profile_id),
+                                "status": locked.status.value,
+                            },
+                            source_entity_type="driver_payout",
+                            source_entity_id=str(locked.id),
+                        )
                 out_literal = (
                     "paid"
                     if locked.status == PayoutStatus.PAID
@@ -1319,6 +1473,20 @@ class PayoutReconciliationService:
                         error_description="Multiple gateway payouts matched deterministic reference.",
                     )
                 )
+                from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                await emit_admin_alert_in_tx(
+                    self.session,
+                    event_type="alert.payout_manual_review",
+                    idempotency_key=f"alert.payout_manual_review:{locked.id}",
+                    context={
+                        "payout_id": str(locked.id),
+                        "driver_id": str(locked.driver_profile_id),
+                        "reason": "MULTIPLE_GATEWAY_PAYOUTS",
+                    },
+                    source_entity_type="driver_payout",
+                    source_entity_id=str(locked.id),
+                )
                 return PayoutReconcileResultRead(
                     payout=DriverPayoutRead.model_validate(locked),
                     outcome="manual_review",
@@ -1337,6 +1505,20 @@ class PayoutReconciliationService:
                         error_description=gw_rejected.error_description,
                         raw_response_sanitized=gw_rejected.sanitized_response,
                     )
+                )
+                from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                await emit_admin_alert_in_tx(
+                    self.session,
+                    event_type="alert.payout_manual_review",
+                    idempotency_key=f"alert.payout_manual_review:{locked.id}",
+                    context={
+                        "payout_id": str(locked.id),
+                        "driver_id": str(locked.driver_profile_id),
+                        "reason": gw_rejected.error_code or "GATEWAY_REJECTED",
+                    },
+                    source_entity_type="driver_payout",
+                    source_entity_id=str(locked.id),
                 )
                 return PayoutReconcileResultRead(
                     payout=DriverPayoutRead.model_validate(locked),
@@ -1373,6 +1555,20 @@ class PayoutReconciliationService:
             if locked.reconcile_attempts >= settings.PAYOUT_RECONCILE_MAX_ATTEMPTS:
                 locked.manual_review_required = True
                 locked.next_reconcile_at = None
+                from app.modules.notifications.events import emit_admin_alert_in_tx
+
+                await emit_admin_alert_in_tx(
+                    self.session,
+                    event_type="alert.payout_manual_review",
+                    idempotency_key=f"alert.payout_manual_review:{locked.id}",
+                    context={
+                        "payout_id": str(locked.id),
+                        "driver_id": str(locked.driver_profile_id),
+                        "reason": "RECONCILE_MAX_ATTEMPTS_EXHAUSTED",
+                    },
+                    source_entity_type="driver_payout",
+                    source_entity_id=str(locked.id),
+                )
                 return PayoutReconcileResultRead(
                     payout=DriverPayoutRead.model_validate(locked),
                     outcome="manual_review",

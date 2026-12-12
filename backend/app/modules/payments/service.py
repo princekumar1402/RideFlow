@@ -536,6 +536,18 @@ class PaymentService:
                 if locked_payment.status == PaymentStatus.PENDING:
                     locked_payment.transition_to(PaymentStatus.FAILED)
                     locked_payment.failed_at = outcome_time
+                    from app.modules.notifications.events import emit_payment_outcome_in_tx
+
+                    await emit_payment_outcome_in_tx(
+                        self.session,
+                        passenger_id=locked_payment.passenger_id,
+                        payment_id=locked_payment.id,
+                        trip_id=locked_payment.trip_id,
+                        amount_paise=locked_payment.amount_paise,
+                        currency=locked_payment.currency,
+                        succeeded=False,
+                        failure_suffix=f"init:{next_num}",
+                    )
                 await self.payment_repo.create_attempt(
                     PaymentAttempt(
                         payment_id=locked_payment.id,
@@ -773,6 +785,26 @@ class PaymentService:
                             await EarningsService(self.session).record_trip_earning_in_tx(
                                 trip_id=trip_id
                             )
+                        if locked_payment.status in {
+                            PaymentStatus.CAPTURED,
+                            PaymentStatus.FAILED,
+                        }:
+                            from app.modules.notifications.events import (
+                                emit_payment_outcome_in_tx,
+                            )
+
+                            await emit_payment_outcome_in_tx(
+                                self.session,
+                                passenger_id=locked_payment.passenger_id,
+                                payment_id=locked_payment.id,
+                                trip_id=locked_payment.trip_id,
+                                amount_paise=locked_payment.amount_paise,
+                                currency=locked_payment.currency,
+                                succeeded=(
+                                    locked_payment.status == PaymentStatus.CAPTURED
+                                ),
+                                failure_suffix=f"verify:{next_num}",
+                            )
                         attempt_status = (
                             PaymentAttemptStatus.FAILED
                             if target_outcome == "failed"
@@ -927,6 +959,17 @@ class PaymentService:
 
             await EarningsService(self.session).record_trip_earning_in_tx(
                 trip_id=trip.id
+            )
+            from app.modules.notifications.events import emit_payment_outcome_in_tx
+
+            await emit_payment_outcome_in_tx(
+                self.session,
+                passenger_id=payment.passenger_id,
+                payment_id=payment.id,
+                trip_id=payment.trip_id,
+                amount_paise=payment.amount_paise,
+                currency=payment.currency,
+                succeeded=True,
             )
             await self.session.refresh(payment)
             logger.info(

@@ -297,9 +297,30 @@ class FinancialReconciliationDetectionService:
                         "updated_at": pg_now,
                     },
                 )
-                .returning(FinancialDiscrepancy.id)
+                .returning(
+                    FinancialDiscrepancy.id,
+                    FinancialDiscrepancy.occurrence_count,
+                )
             )
-            discrepancy_id = (await self.session.execute(upsert_stmt)).scalar_one()
+            row_ret = (await self.session.execute(upsert_stmt)).one()
+            discrepancy_id = row_ret[0]
+            occ_count = row_ret[1]
+
+            from app.modules.notifications.events import emit_admin_alert_in_tx
+
+            await emit_admin_alert_in_tx(
+                self.session,
+                event_type="alert.reconciliation_discrepancy",
+                idempotency_key=f"alert.disc:{discrepancy_id}:v{occ_count}",
+                context={
+                    "discrepancy_id": str(discrepancy_id),
+                    "discrepancy_code": finding.discrepancy_code.value,
+                    "entity_type": finding.entity_type,
+                    "entity_id": finding.entity_id,
+                },
+                source_entity_type="financial_discrepancy",
+                source_entity_id=str(discrepancy_id),
+            )
 
             link_stmt = (
                 pg_insert(FinancialReconciliationRunFinding)
