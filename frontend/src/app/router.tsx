@@ -1,0 +1,98 @@
+import { createBrowserRouter, type RouteObject } from "react-router-dom";
+import {
+  ProtectedRoute,
+  PublicOnlyRoute,
+  RoleHomeRedirect,
+} from "@/auth/RouteGuards";
+import { RootLayout } from "@/layouts/RootLayout";
+import { PassengerLayout } from "@/layouts/PassengerLayout";
+import { HealthPage } from "@/pages/HealthPage";
+import { AdminHomePage } from "@/pages/admin";
+import { AdminLoginPage, LoginPage, RegisterPage } from "@/pages/auth";
+import { DriverHomePage } from "@/pages/driver";
+import { PassengerHomePage, PassengerProfilePage } from "@/pages/passenger";
+
+export const appRoutes: RouteObject[] = [
+  {
+    path: "/",
+    element: <RoleHomeRedirect />,
+  },
+  {
+    element: <PublicOnlyRoute />,
+    children: [
+      {
+        path: "/login",
+        element: <LoginPage />,
+      },
+      {
+        path: "/register",
+        element: <RegisterPage />,
+      },
+      {
+        path: "/admin/login",
+        element: <AdminLoginPage />,
+      },
+    ],
+  },
+  {
+    element: <ProtectedRoute allowedRoles={["passenger"]} loginPath="/login" />,
+    children: [
+      {
+        path: "/passenger",
+        element: <PassengerLayout />,
+        children: [
+          {
+            index: true,
+            element: <PassengerHomePage />,
+          },
+          {
+            path: "profile",
+            element: <PassengerProfilePage />,
+          },
+          {
+            path: "*",
+            element: <PassengerHomePage />,
+          },
+        ],
+      },
+    ],
+  },
+  {
+    element: <ProtectedRoute allowedRoles={["driver"]} loginPath="/login" />,
+    children: [
+      {
+        path: "/driver/*",
+        element: <DriverHomePage />,
+      },
+    ],
+  },
+  {
+    element: <ProtectedRoute allowedRoles={["admin"]} loginPath="/admin/login" />,
+    children: [
+      {
+        path: "/admin/*",
+        element: <AdminHomePage />,
+      },
+    ],
+  },
+  {
+    path: "/health",
+    element: <RootLayout />,
+    children: [
+      {
+        index: true,
+        element: <HealthPage />,
+      },
+    ],
+  },
+  {
+    path: "*",
+    element: <RoleHomeRedirect />,
+  },
+];
+
+export function createAppRouter() {
+  return createBrowserRouter(appRoutes);
+}
+
+export const appRouter = createAppRouter();

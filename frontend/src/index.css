@@ -1,0 +1,24 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --rf-primary: #2563eb;
+    --rf-primary-hover: #1d4ed8;
+    --rf-background: #f8fafc;
+    --rf-surface: #ffffff;
+    --rf-border: #e2e8f0;
+    --rf-text: #0f172a;
+    --rf-text-secondary: #64748b;
+  }
+
+  body {
+    @apply bg-background font-sans text-body-md text-foreground;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
