@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     # --- Redis (populated in infrastructure milestone) ---
     REDIS_URL: str = "redis://:@localhost:6380/0"
 
+    # --- CORS (Milestone 12) ---
+    ALLOWED_ORIGINS: str = ""
+    CORS_ALLOW_CREDENTIALS: bool = False
+
     # --- Ride Booking (Milestone 6) ---
     RIDE_REQUEST_TTL_MINUTES: int = 15
     RIDE_MIN_DISTANCE_METERS: float = 25.0
@@ -237,6 +241,46 @@ class Settings(BaseSettings):
     NOTIFICATION_UNREAD_MAX_AGE_DAYS: int = 365
     NOTIFICATION_FINANCIAL_AUDIT_RETENTION_DAYS: int = 2555
     NOTIFICATION_PURGE_BATCH_SIZE: int = 1000
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def parsed_allowed_origins(self) -> list[str]:
+        """
+        Parse comma-separated `ALLOWED_ORIGINS` into a deduplicated list of
+        trimmed, non-empty exact origin strings.
+        """
+        origins: list[str] = []
+        seen: set[str] = set()
+        for raw in (self.ALLOWED_ORIGINS or "").split(","):
+            cleaned = raw.strip().rstrip("/")
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            origins.append(cleaned)
+        return origins
+
+    @model_validator(mode="after")
+    def validate_cors_settings(self) -> "Settings":
+        """Validate CORS allowed origins and credential safety rules."""
+        origins = self.parsed_allowed_origins
+        if "*" in origins:
+            if self.CORS_ALLOW_CREDENTIALS:
+                raise ValueError(
+                    "Wildcard '*' in ALLOWED_ORIGINS cannot be combined with CORS_ALLOW_CREDENTIALS=True."
+                )
+            if self.APP_ENV.strip().lower() in {"production", "staging"}:
+                raise ValueError(
+                    "Wildcard '*' in ALLOWED_ORIGINS is forbidden in production/staging."
+                )
+        for origin in origins:
+            if origin == "*":
+                continue
+            parsed_origin = urlparse(origin)
+            if parsed_origin.scheme not in {"http", "https"} or not parsed_origin.netloc:
+                raise ValueError(
+                    f"Invalid CORS origin '{origin}' in ALLOWED_ORIGINS; expected http(s)://host[:port]."
+                )
+        return self
 
     @computed_field  # type: ignore[prop-decorator]
     @property
