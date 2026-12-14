@@ -187,7 +187,7 @@ describe("RideFlow Frontend Authentication Flows", () => {
           makeUser("driver", "vikram@rideflow.in")
         );
       }
-      if (url.endsWith("/drivers/me/profile")) {
+      if (url.endsWith("/drivers/me/profile") && config.method === "post") {
         const body = JSON.parse(String(config.data)) as {
           full_name: string;
           phone_number: string;
@@ -199,7 +199,64 @@ describe("RideFlow Frontend Authentication Flows", () => {
           user_id: "user-driver-1",
           full_name: body.full_name,
           phone_number: body.phone_number,
+          onboarding_status: "incomplete",
+          approval_status: "pending",
+          availability_status: "offline",
         });
+      }
+      if (url.endsWith("/drivers/me/profile") && config.method === "get") {
+        return makeResponse(config, 200, {
+          id: "drv-1",
+          user_id: "user-driver-1",
+          full_name: "Vikram Rao",
+          phone_number: "+919845012345",
+          onboarding_status: "incomplete",
+          approval_status: "pending",
+          availability_status: "offline",
+        });
+      }
+      if (url.endsWith("/drivers/me/availability")) {
+        return makeResponse(config, 200, {
+          availability_status: "offline",
+          approval_status: "pending",
+          onboarding_status: "incomplete",
+          can_go_online: false,
+          blockers: ["Complete onboarding"],
+        });
+      }
+      if (url.endsWith("/drivers/me/vehicles")) {
+        return makeResponse(config, 200, {
+          items: [],
+          total: 0,
+          primary_vehicle_id: null,
+        });
+      }
+      if (url.endsWith("/drivers/me/earnings/summary")) {
+        return makeResponse(config, 200, {
+          driver_profile_id: "driver-1",
+          currency: "INR",
+          lifetime_earned_paise: 0,
+          pending_earnings_paise: 0,
+          available_balance_paise: 0,
+          reserved_payout_paise: 0,
+          settled_payout_paise: 0,
+          deficit_paise: 0,
+        });
+      }
+      if (url.endsWith("/notifications/unread-count")) {
+        return makeResponse(config, 200, { unread_count: 0 });
+      }
+      if (url.endsWith("/notifications")) {
+        return makeResponse(config, 200, {
+          total: 0,
+          unread_count: 0,
+          limit: 20,
+          offset: 0,
+          items: [],
+        });
+      }
+      if (url.endsWith("/ws/tickets")) {
+        throw makeHttpError(config, 503, { detail: "WS disabled" });
       }
       throw new Error(`Unexpected call: ${url}`);
     };
@@ -218,8 +275,8 @@ describe("RideFlow Frontend Authentication Flows", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/driver");
     });
-    expect(await screen.findByText("Driver Workspace")).toBeInTheDocument();
-    expect(callOrder).toEqual([
+    expect(await screen.findByText(/Welcome back, Vikram Rao/i)).toBeInTheDocument();
+    expect(callOrder.slice(0, 4)).toEqual([
       "POST /auth/register",
       "POST /auth/login",
       "GET /users/me",
@@ -545,6 +602,24 @@ describe("RideFlow Frontend Authentication Flows", () => {
       }
       if (url.endsWith("/users/me")) {
         return makeResponse(config, 200, makeUser("driver", "vikram@rideflow.in"));
+      }
+      if (url.endsWith("/drivers/me/profile")) {
+        throw makeHttpError(config, 404, { detail: "Driver profile not found" });
+      }
+      if (url.endsWith("/notifications/unread-count")) {
+        return makeResponse(config, 200, { unread_count: 0 });
+      }
+      if (url.endsWith("/notifications")) {
+        return makeResponse(config, 200, {
+          total: 0,
+          unread_count: 0,
+          limit: 20,
+          offset: 0,
+          items: [],
+        });
+      }
+      if (url.endsWith("/ws/tickets")) {
+        throw makeHttpError(config, 503, { detail: "WS disabled" });
       }
       throw new Error(`Unexpected call: ${url}`);
     };

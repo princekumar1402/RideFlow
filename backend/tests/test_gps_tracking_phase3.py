@@ -708,6 +708,28 @@ class TestPassengerTrackingWebSocketAndLifecycle:
                         assert ws_pax.receive_json()["type"] == "snapshot"
                         assert ws_drv.receive_json()["type"] == "connected"
 
+                        # Prime a fresh location update inside the active WS session so
+                        # last_location_ts is not already aged past the 1s threshold from _prep().
+                        ws_drv.send_json(
+                            {
+                                "latitude": 37.7749,
+                                "longitude": -122.4194,
+                                "accuracy_meters": 5.0,
+                            }
+                        )
+                        while True:
+                            d_msg = ws_drv.receive_json()
+                            if d_msg.get("type") == "heartbeat":
+                                ws_drv.send_json({"type": "pong"})
+                            elif d_msg.get("type") == "ack":
+                                break
+                        for _ in range(10):
+                            p_msg = ws_pax.receive_json()
+                            if p_msg.get("type") == "heartbeat":
+                                ws_pax.send_json({"type": "pong"})
+                            elif p_msg.get("type") == "location_update":
+                                break
+
                         # Stream updates every 0.35s for 1.4s (> 1s stale threshold)
                         for i in range(4):
                             time.sleep(0.35)

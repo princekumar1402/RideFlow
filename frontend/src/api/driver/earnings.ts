@@ -1,0 +1,110 @@
+import { apiClient } from "@/api/client";
+import type {
+  DriverEarningsSummaryRead,
+  DriverLedgerEntryRead,
+  DriverPayoutMethodRead,
+  DriverPayoutRead,
+  PayoutCancelRequest,
+  PayoutCreateRequest,
+  PayoutMethodCreateRequest,
+} from "@/types/driver";
+
+export async function getDriverEarningsSummary(): Promise<DriverEarningsSummaryRead> {
+  const response = await apiClient.get<DriverEarningsSummaryRead>(
+    "/drivers/me/earnings/summary",
+  );
+  return response.data;
+}
+
+export async function listDriverEarningsLedger(params?: {
+  limit?: number;
+  offset?: number;
+}): Promise<DriverLedgerEntryRead[]> {
+  const response = await apiClient.get<DriverLedgerEntryRead[]>(
+    "/drivers/me/earnings/ledger",
+    { params },
+  );
+  return response.data;
+}
+
+export async function listDriverPayoutMethods(): Promise<DriverPayoutMethodRead[]> {
+  const response = await apiClient.get<DriverPayoutMethodRead[]>(
+    "/drivers/me/payout-methods",
+  );
+  return response.data;
+}
+
+export async function createDriverPayoutMethod(
+  payload: PayoutMethodCreateRequest,
+): Promise<DriverPayoutMethodRead> {
+  const response = await apiClient.post<DriverPayoutMethodRead>(
+    "/drivers/me/payout-methods",
+    payload,
+  );
+  return response.data;
+}
+
+export async function setPrimaryDriverPayoutMethod(
+  methodId: string,
+): Promise<DriverPayoutMethodRead> {
+  const response = await apiClient.post<DriverPayoutMethodRead>(
+    `/drivers/me/payout-methods/${methodId}/primary`,
+  );
+  return response.data;
+}
+
+export async function deleteDriverPayoutMethod(
+  methodId: string,
+): Promise<DriverPayoutMethodRead> {
+  const response = await apiClient.delete<DriverPayoutMethodRead>(
+    `/drivers/me/payout-methods/${methodId}`,
+  );
+  return response.data;
+}
+
+export async function requestDriverPayout(
+  payload: PayoutCreateRequest,
+  idempotencyKey: string,
+): Promise<DriverPayoutRead> {
+  const response = await apiClient.post<DriverPayoutRead>(
+    "/drivers/me/payouts",
+    payload,
+    {
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+      },
+    },
+  );
+  return response.data;
+}
+
+export async function listDriverPayouts(params?: {
+  limit?: number;
+  offset?: number;
+}): Promise<DriverPayoutRead[]> {
+  const response = await apiClient.get<DriverPayoutRead[]>(
+    "/drivers/me/payouts",
+    { params },
+  );
+  return response.data;
+}
+
+export async function getDriverPayout(
+  payoutId: string,
+): Promise<DriverPayoutRead> {
+  const response = await apiClient.get<DriverPayoutRead>(
+    `/drivers/me/payouts/${payoutId}`,
+  );
+  return response.data;
+}
+
+export async function cancelDriverPayout(
+  payoutId: string,
+  payload?: PayoutCancelRequest,
+): Promise<DriverPayoutRead> {
+  const response = await apiClient.post<DriverPayoutRead>(
+    `/drivers/me/payouts/${payoutId}/cancel`,
+    payload,
+  );
+  return response.data;
+}

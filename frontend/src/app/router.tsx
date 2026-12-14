@@ -5,11 +5,21 @@ import {
   RoleHomeRedirect,
 } from "@/auth/RouteGuards";
 import { RootLayout } from "@/layouts/RootLayout";
+import { DriverLayout } from "@/layouts/DriverLayout";
 import { PassengerLayout } from "@/layouts/PassengerLayout";
 import { HealthPage } from "@/pages/HealthPage";
 import { AdminHomePage } from "@/pages/admin";
 import { AdminLoginPage, LoginPage, RegisterPage } from "@/pages/auth";
-import { DriverHomePage } from "@/pages/driver";
+import {
+  DriverActiveTripPage,
+  DriverDashboardPage,
+  DriverEarningsPage,
+  DriverOnboardingPage,
+  DriverPayoutsPage,
+  DriverProfilePage,
+  DriverTripHistoryPage,
+  VehicleManagementPage,
+} from "@/pages/driver";
 import {
   ActiveTripTrackingPage,
   BookRidePage,
@@ -108,8 +118,46 @@ export const appRoutes: RouteObject[] = [
     element: <ProtectedRoute allowedRoles={["driver"]} loginPath="/login" />,
     children: [
       {
-        path: "/driver/*",
-        element: <DriverHomePage />,
+        path: "/driver",
+        element: <DriverLayout />,
+        children: [
+          {
+            index: true,
+            element: <DriverDashboardPage />,
+          },
+          {
+            path: "onboarding",
+            element: <DriverOnboardingPage />,
+          },
+          {
+            path: "vehicles",
+            element: <VehicleManagementPage />,
+          },
+          {
+            path: "profile",
+            element: <DriverProfilePage />,
+          },
+          {
+            path: "trips",
+            element: <DriverTripHistoryPage />,
+          },
+          {
+            path: "trips/:tripId",
+            element: <DriverActiveTripPage />,
+          },
+          {
+            path: "earnings",
+            element: <DriverEarningsPage />,
+          },
+          {
+            path: "payouts",
+            element: <DriverPayoutsPage />,
+          },
+          {
+            path: "*",
+            element: <DriverDashboardPage />,
+          },
+        ],
       },
     ],
   },

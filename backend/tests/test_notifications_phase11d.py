@@ -6,6 +6,7 @@ Durable PostgreSQL Outbox Relay, Lease Fencing, Retries & Crash Recovery
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import threading
 import time
 import uuid
 
@@ -227,13 +228,56 @@ def test_user_notifications_ws_ticket_live_relay_isolation_and_cleanup() -> None
                     )
                     return nid
 
-                assert client.portal is not None
-                live_nid = client.portal.call(_enqueue_and_relay)
+                # Service both WebSockets concurrently while _enqueue_and_relay() runs so
+                # neither connection times out on server heartbeats (1001) under load.
+                stop_event = threading.Event()
+                ws1_notifications: list[dict] = []
+                ws2_unexpected: list[dict] = []
+                keeper_errors: list[BaseException] = []
+
+                def _service_ws(ws_client, on_non_pong) -> None:
+                    try:
+                        while not stop_event.is_set():
+                            ws_client.send_json({"type": "ping"})
+                            for _ in range(10):
+                                candidate = ws_client.receive_json()
+                                msg_type = candidate.get("type")
+                                if msg_type == "heartbeat":
+                                    ws_client.send_json({"type": "pong"})
+                                elif msg_type == "pong":
+                                    break
+                                else:
+                                    on_non_pong(candidate)
+                            stop_event.wait(0.2)
+                    except BaseException as exc:  # pragma: no cover - surfaced below
+                        keeper_errors.append(exc)
+
+                t1 = threading.Thread(
+                    target=_service_ws,
+                    args=(ws1, ws1_notifications.append),
+                    daemon=True,
+                )
+                t2 = threading.Thread(
+                    target=_service_ws,
+                    args=(ws2, ws2_unexpected.append),
+                    daemon=True,
+                )
+                t1.start()
+                t2.start()
+                try:
+                    assert client.portal is not None
+                    live_nid = client.portal.call(_enqueue_and_relay)
+                finally:
+                    stop_event.set()
+                    t1.join(timeout=5.0)
+                    t2.join(timeout=5.0)
+
+                assert not t1.is_alive()
+                assert not t2.is_alive()
+                assert keeper_errors == [], f"WebSocket keeper error: {keeper_errors}"
+
                 frame: dict | None = None
-                for _ in range(10):
-                    candidate = ws1.receive_json()
-                    if candidate.get("type") == "heartbeat":
-                        continue
+                for candidate in ws1_notifications:
                     assert candidate.get("version") == "1.0", (
                         f"Unexpected frame: {candidate}"
                     )
@@ -243,16 +287,42 @@ def test_user_notifications_ws_ticket_live_relay_isolation_and_cleanup() -> None
                     if candidate["notification_id"] == str(live_nid):
                         frame = candidate
                         break
+
+                if frame is None:
+                    for _ in range(10):
+                        candidate = ws1.receive_json()
+                        if candidate.get("type") == "heartbeat":
+                            ws1.send_json({"type": "pong"})
+                            continue
+                        assert candidate.get("version") == "1.0", (
+                            f"Unexpected frame: {candidate}"
+                        )
+                        assert candidate["type"] == "notification", (
+                            f"Unexpected non-notification frame: {candidate}"
+                        )
+                        if candidate["notification_id"] == str(live_nid):
+                            frame = candidate
+                            break
                 assert frame is not None, (
-                    f"Expected notification {live_nid} did not arrive within 10 frames"
+                    f"Expected notification {live_nid} did not arrive"
                 )
                 assert frame["notification_id"] == str(live_nid)
                 assert frame["event_type"] == "ride.driver_assigned"
                 assert "lease_token" not in frame
 
-                # u2 must NOT receive u1's notification (ping/pong arrives immediately with no u1 frame)
+                # u2 must NOT receive u1's notification (ping/pong arrives with no u1 frame;
+                # skip any server heartbeat frames queued while ws2 was idle)
+                assert ws2_unexpected == [], f"Unexpected frames on ws2: {ws2_unexpected}"
                 ws2.send_json({"type": "ping"})
-                assert ws2.receive_json() == {"type": "pong"}
+                ws2_frame: dict | None = None
+                for _ in range(10):
+                    candidate = ws2.receive_json()
+                    if candidate.get("type") == "heartbeat":
+                        ws2.send_json({"type": "pong"})
+                        continue
+                    ws2_frame = candidate
+                    break
+                assert ws2_frame == {"type": "pong"}
 
             # Verify clean subscription removal after disconnect (allow AnyIO portal finally block to run)
             deadline = time.monotonic() + 1.0
