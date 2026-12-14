@@ -10,7 +10,18 @@ import { HealthPage } from "@/pages/HealthPage";
 import { AdminHomePage } from "@/pages/admin";
 import { AdminLoginPage, LoginPage, RegisterPage } from "@/pages/auth";
 import { DriverHomePage } from "@/pages/driver";
-import { PassengerHomePage, PassengerProfilePage } from "@/pages/passenger";
+import {
+  ActiveTripTrackingPage,
+  BookRidePage,
+  FindingDriverPage,
+  NotificationsPreferencesPage,
+  PassengerHomePage,
+  PassengerProfilePage,
+  PaymentsPage,
+  RefundStatusPage,
+  RideHistoryPage,
+  TripDetailsPage,
+} from "@/pages/passenger";
 
 export const appRoutes: RouteObject[] = [
   {
@@ -44,6 +55,42 @@ export const appRoutes: RouteObject[] = [
           {
             index: true,
             element: <PassengerHomePage />,
+          },
+          {
+            path: "book",
+            element: <BookRidePage />,
+          },
+          {
+            path: "rides",
+            element: <RideHistoryPage />,
+          },
+          {
+            path: "rides/:rideId/finding",
+            element: <FindingDriverPage />,
+          },
+          {
+            path: "rides/:rideId/details",
+            element: <TripDetailsPage />,
+          },
+          {
+            path: "trips/:tripId",
+            element: <ActiveTripTrackingPage />,
+          },
+          {
+            path: "trips/:tripId/details",
+            element: <TripDetailsPage />,
+          },
+          {
+            path: "payments",
+            element: <PaymentsPage />,
+          },
+          {
+            path: "refunds",
+            element: <RefundStatusPage />,
+          },
+          {
+            path: "notifications",
+            element: <NotificationsPreferencesPage />,
           },
           {
             path: "profile",

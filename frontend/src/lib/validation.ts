@@ -115,6 +115,87 @@ export type PassengerProfileFormValues = z.infer<
   typeof passengerProfileFormSchema
 >;
 
+export const rideBookingFormSchema = z
+  .object({
+    pickup_address: z
+      .string()
+      .trim()
+      .min(3, "Pickup address must be at least 3 characters.")
+      .max(255, "Pickup address must not exceed 255 characters."),
+    pickup_latitude: z
+      .number({ message: "Pickup latitude must be a valid number." })
+      .finite("Pickup latitude must be finite.")
+      .min(-90, "Pickup latitude must be between -90 and 90.")
+      .max(90, "Pickup latitude must be between -90 and 90."),
+    pickup_longitude: z
+      .number({ message: "Pickup longitude must be a valid number." })
+      .finite("Pickup longitude must be finite.")
+      .min(-180, "Pickup longitude must be between -180 and 180.")
+      .max(180, "Pickup longitude must be between -180 and 180."),
+    dropoff_address: z
+      .string()
+      .trim()
+      .min(3, "Destination address must be at least 3 characters.")
+      .max(255, "Destination address must not exceed 255 characters."),
+    dropoff_latitude: z
+      .number({ message: "Destination latitude must be a valid number." })
+      .finite("Destination latitude must be finite.")
+      .min(-90, "Destination latitude must be between -90 and 90.")
+      .max(90, "Destination latitude must be between -90 and 90."),
+    dropoff_longitude: z
+      .number({ message: "Destination longitude must be a valid number." })
+      .finite("Destination longitude must be finite.")
+      .min(-180, "Destination longitude must be between -180 and 180.")
+      .max(180, "Destination longitude must be between -180 and 180."),
+    ride_type: z.enum(["standard", "premium", "xl"]),
+    passenger_count: z
+      .number({ message: "Passenger count must be a whole number." })
+      .int("Passenger count must be a whole number.")
+      .min(1, "Passenger count must be between 1 and 6.")
+      .max(6, "Passenger count must be between 1 and 6."),
+  })
+  .superRefine((data, ctx) => {
+    const maxSeats = data.ride_type === "xl" ? 6 : 4;
+    if (data.passenger_count > maxSeats) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["passenger_count"],
+        message: `Ride type '${data.ride_type}' supports at most ${maxSeats} passengers.`,
+      });
+    }
+    if (
+      data.pickup_latitude === data.dropoff_latitude &&
+      data.pickup_longitude === data.dropoff_longitude
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dropoff_latitude"],
+        message: "Pickup and drop-off coordinates cannot be identical.",
+      });
+    }
+  });
+
+export type RideBookingFormValues = z.infer<typeof rideBookingFormSchema>;
+
+export const notificationPreferencesUpdateSchema = z.object({
+  preferences: z
+    .array(
+      z.object({
+        category: z.enum([
+          "trip",
+          "dispatch",
+          "payment",
+          "payout",
+          "admin_alert",
+        ]),
+        channel: z.enum(["in_app", "email"]),
+        enabled: z.boolean(),
+      })
+    )
+    .min(1, "Select at least one preference to update.")
+    .max(20, "Cannot update more than 20 preferences at once."),
+});
+
 export function extractApiErrorMessage(
   error: unknown,
   fallback = "An unexpected error occurred. Please try again."
