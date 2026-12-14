@@ -19,6 +19,30 @@ export const passengerQueryKeys = {
   me: () => ["passenger", "me"] as const,
   profile: () => ["passenger", "profile"] as const,
   unreadCount: () => ["passenger", "notifications", "unread-count"] as const,
+  notifications: (params?: unknown) =>
+    ["passenger", "notifications", "list", params ?? "all"] as const,
+  notificationPreferences: () =>
+    ["passenger", "notifications", "preferences"] as const,
+  rides: (params?: unknown) =>
+    ["passenger", "rides", params ?? "all"] as const,
+  ride: (rideId: string) => ["passenger", "ride", rideId] as const,
+  dispatch: (rideId: string) => ["passenger", "dispatch", rideId] as const,
+  fareEstimate: (params: unknown) =>
+    ["passenger", "fare-estimate", params] as const,
+  tripByRide: (rideId: string) => ["passenger", "trip-by-ride", rideId] as const,
+  trip: (tripId: string) => ["passenger", "trip", tripId] as const,
+  tripDriverLocation: (tripId: string) =>
+    ["passenger", "trip-driver-location", tripId] as const,
+  tripFare: (tripId: string) => ["passenger", "trip-fare", tripId] as const,
+  tripLocationHistory: (tripId: string) =>
+    ["passenger", "trip-location-history", tripId] as const,
+  tripPayment: (tripId: string) =>
+    ["passenger", "trip-payment", tripId] as const,
+  paymentRefunds: (paymentId: string) =>
+    ["passenger", "payment-refunds", paymentId] as const,
+  refund: (refundId: string) => ["passenger", "refund", refundId] as const,
+  tripCancellationCharge: (tripId: string) =>
+    ["passenger", "trip-cancellation-charge", tripId] as const,
 };
 
 function shouldRetryQuery(failureCount: number, error: unknown): boolean {

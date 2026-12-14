@@ -1,0 +1,48 @@
+import { apiClient } from "@/api/client";
+import type {
+  RideCancelRequest,
+  RideRequestCreate,
+  RideRequestListResponse,
+  RideRequestRead,
+  RideRequestStatus,
+} from "@/types/passenger";
+
+export interface ListRidesParams {
+  status?: RideRequestStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export async function createRideRequest(
+  payload: RideRequestCreate
+): Promise<RideRequestRead> {
+  const response = await apiClient.post<RideRequestRead>("/rides", payload);
+  return response.data;
+}
+
+export async function listRideRequests(
+  params: ListRidesParams = {}
+): Promise<RideRequestListResponse> {
+  const response = await apiClient.get<RideRequestListResponse>("/rides", {
+    params,
+  });
+  return response.data;
+}
+
+export async function getRideRequest(
+  rideId: string
+): Promise<RideRequestRead> {
+  const response = await apiClient.get<RideRequestRead>(`/rides/${rideId}`);
+  return response.data;
+}
+
+export async function cancelRideRequest(
+  rideId: string,
+  payload?: RideCancelRequest
+): Promise<RideRequestRead> {
+  const response = await apiClient.post<RideRequestRead>(
+    `/rides/${rideId}/cancel`,
+    payload ?? {}
+  );
+  return response.data;
+}

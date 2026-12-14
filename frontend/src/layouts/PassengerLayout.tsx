@@ -13,10 +13,11 @@ import {
   User,
   X,
 } from "lucide-react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import {
+  useNotificationWs,
   usePassengerProfileQuery,
   useUnreadNotificationCountQuery,
 } from "@/hooks/passenger";
@@ -32,6 +33,30 @@ interface NavItemConfig {
 function getBreadcrumbLabel(pathname: string): string {
   if (pathname.startsWith("/passenger/profile")) {
     return "Profile";
+  }
+  if (pathname.startsWith("/passenger/book")) {
+    return "Book a Ride";
+  }
+  if (pathname.includes("/finding")) {
+    return "Finding a Driver";
+  }
+  if (pathname.includes("/details")) {
+    return "Trip Details";
+  }
+  if (pathname.startsWith("/passenger/rides")) {
+    return "Ride Requests";
+  }
+  if (pathname.startsWith("/passenger/trips/")) {
+    return "Active Trip";
+  }
+  if (pathname.startsWith("/passenger/payments")) {
+    return "Payments";
+  }
+  if (pathname.startsWith("/passenger/refunds")) {
+    return "Refunds";
+  }
+  if (pathname.startsWith("/passenger/notifications")) {
+    return "Notifications";
   }
   return "Dashboard";
 }
@@ -55,8 +80,18 @@ export function PassengerLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
+  const notificationWs = useNotificationWs({
+    userId: user?.id,
+    enabled: Boolean(user),
+  });
+  const unreadPollInterval: number | false =
+    notificationWs.connectionStatus === "connected" ? false : 30_000;
+
   const { data: profile } = usePassengerProfileQuery(Boolean(user));
-  const { data: unreadData } = useUnreadNotificationCountQuery(Boolean(user));
+  const { data: unreadData } = useUnreadNotificationCountQuery(
+    Boolean(user),
+    unreadPollInterval,
+  );
 
   const unreadCount = unreadData?.unread_count ?? 0;
   const displayName = profile?.full_name || user?.email || "Passenger";
@@ -65,13 +100,14 @@ export function PassengerLayout() {
 
   const navItems: NavItemConfig[] = [
     { label: "Dashboard", to: "/passenger", icon: LayoutDashboard },
-    { label: "Book a Ride", icon: MapPinPlus },
-    { label: "Ride Requests", icon: History },
+    { label: "Book a Ride", to: "/passenger/book", icon: MapPinPlus },
+    { label: "Ride Requests", to: "/passenger/rides", icon: History },
     { label: "Active Trip", icon: Navigation },
-    { label: "Payments", icon: ReceiptText },
-    { label: "Refunds", icon: CreditCard },
+    { label: "Payments", to: "/passenger/payments", icon: ReceiptText },
+    { label: "Refunds", to: "/passenger/refunds", icon: CreditCard },
     {
       label: "Notifications",
+      to: "/passenger/notifications",
       icon: Bell,
       badgeCount: unreadCount > 0 ? unreadCount : undefined,
     },
@@ -161,6 +197,11 @@ export function PassengerLayout() {
                   <Icon className="h-5 w-5" aria-hidden={true} />
                   <span>{item.label}</span>
                 </span>
+                {item.badgeCount !== undefined ? (
+                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-primary px-1.5 text-label-sm tabular-nums text-primary-foreground">
+                    {item.badgeCount}
+                  </span>
+                ) : null}
               </NavLink>
             );
           })}
@@ -230,9 +271,10 @@ export function PassengerLayout() {
           </div>
 
           <div className="flex items-center gap-gutter-md">
-            <div
+            <Link
+              to="/passenger/notifications"
               aria-label={`Notifications (${unreadCount} unread)`}
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded border border-border bg-surface text-secondary-text"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded border border-border bg-surface text-secondary-text transition-colors duration-state hover:bg-surface-subtle hover:text-foreground"
             >
               <Bell className="h-5 w-5" aria-hidden="true" />
               {unreadCount > 0 ? (
@@ -240,7 +282,7 @@ export function PassengerLayout() {
                   {unreadCount}
                 </span>
               ) : null}
-            </div>
+            </Link>
 
             <div className="flex items-center gap-2.5 border-l border-border pl-gutter-sm">
               <span
@@ -262,7 +304,7 @@ export function PassengerLayout() {
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-gutter-md lg:p-gutter-xl">
-          <Outlet />
+          <Outlet context={{ notificationWs }} />
         </main>
       </div>
     </div>
