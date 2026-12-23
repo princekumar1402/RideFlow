@@ -1,1 +1,17 @@
+export { AdminAuditLogsPage } from "@/pages/admin/AdminAuditLogsPage";
+export { AdminDashboardPage } from "@/pages/admin/AdminDashboardPage";
+export { AdminDiscrepanciesPage } from "@/pages/admin/AdminDiscrepanciesPage";
+export { AdminDispatchPage } from "@/pages/admin/AdminDispatchPage";
+export { AdminDriverDetailPage } from "@/pages/admin/AdminDriverDetailPage";
+export { AdminDriversPage } from "@/pages/admin/AdminDriversPage";
 export { AdminHomePage } from "@/pages/admin/AdminHomePage";
+export { AdminNotFoundPage } from "@/pages/admin/AdminNotFoundPage";
+export { AdminNotificationsPage } from "@/pages/admin/AdminNotificationsPage";
+export { AdminPassengersPage } from "@/pages/admin/AdminPassengersPage";
+export { AdminPaymentsPage } from "@/pages/admin/AdminPaymentsPage";
+export { AdminPayoutsPage } from "@/pages/admin/AdminPayoutsPage";
+export { AdminProfilePage } from "@/pages/admin/AdminProfilePage";
+export { AdminReconciliationPage } from "@/pages/admin/AdminReconciliationPage";
+export { AdminRidesPage } from "@/pages/admin/AdminRidesPage";
+export { AdminVehicleDetailPage } from "@/pages/admin/AdminVehicleDetailPage";
+export { AdminVehiclesPage } from "@/pages/admin/AdminVehiclesPage";

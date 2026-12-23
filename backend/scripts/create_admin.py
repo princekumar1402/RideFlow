@@ -31,9 +31,12 @@ from email_validator import EmailNotValidError, validate_email
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password, validate_password_policy
+from app.database.registry import register_all_models
 from app.database.session import async_session_factory, close_db_connection
 from app.modules.users.models import UserRole
 from app.modules.users.repository import UserRepository
+
+register_all_models()
 
 
 class AdminBootstrapError(Exception):

@@ -441,6 +441,41 @@ describe("RideFlow Frontend Authentication Flows", () => {
           role: "admin",
         });
       }
+      if (url.endsWith("/admin/status")) {
+        return makeResponse(config, 200, {
+          status: "ok",
+          user_id: "user-admin-1",
+          role: "admin",
+        });
+      }
+      if (url.endsWith("/admin/drivers") || url.endsWith("/admin/vehicles")) {
+        return makeResponse(config, 200, { items: [], total: 0, limit: 1, offset: 0 });
+      }
+      if (
+        url.endsWith("/admin/payouts/pending") ||
+        url.endsWith("/admin/reconciliation/discrepancies") ||
+        url.endsWith("/admin/reconciliation/runs")
+      ) {
+        return makeResponse(config, 200, []);
+      }
+      if (url.endsWith("/admin/notifications/summary")) {
+        return makeResponse(config, 200, {
+          lookback_hours: 24,
+          total: 0,
+          by_status: {},
+          by_channel: {},
+          by_category: {},
+        });
+      }
+      if (url.endsWith("/admin/audit-logs")) {
+        return makeResponse(config, 200, { items: [], total: 0, limit: 10, offset: 0 });
+      }
+      if (url.endsWith("/notifications/unread-count")) {
+        return makeResponse(config, 200, { unread_count: 0 });
+      }
+      if (url.endsWith("/ws/tickets")) {
+        throw makeHttpError(config, 503, { detail: "WS disabled" });
+      }
       if (url.endsWith("/auth/logout")) {
         const body = JSON.parse(String(config.data)) as {
           refresh_token: string;
@@ -481,7 +516,7 @@ describe("RideFlow Frontend Authentication Flows", () => {
       expect(router.state.location.pathname).toBe("/admin");
     });
     expect(
-      await screen.findByText("Admin Operations Console")
+      await screen.findByText("Operations Overview")
     ).toBeInTheDocument();
   });
 
@@ -507,6 +542,41 @@ describe("RideFlow Frontend Authentication Flows", () => {
           200,
           makeUser("passenger", "ananya@rideflow.in")
         );
+      }
+      if (url.endsWith("/admin/status")) {
+        return makeResponse(config, 200, {
+          status: "ok",
+          user_id: "user-admin-1",
+          role: "admin",
+        });
+      }
+      if (url.endsWith("/admin/drivers") || url.endsWith("/admin/vehicles")) {
+        return makeResponse(config, 200, { items: [], total: 0, limit: 1, offset: 0 });
+      }
+      if (
+        url.endsWith("/admin/payouts/pending") ||
+        url.endsWith("/admin/reconciliation/discrepancies") ||
+        url.endsWith("/admin/reconciliation/runs")
+      ) {
+        return makeResponse(config, 200, []);
+      }
+      if (url.endsWith("/admin/notifications/summary")) {
+        return makeResponse(config, 200, {
+          lookback_hours: 24,
+          total: 0,
+          by_status: {},
+          by_channel: {},
+          by_category: {},
+        });
+      }
+      if (url.endsWith("/admin/audit-logs")) {
+        return makeResponse(config, 200, { items: [], total: 0, limit: 10, offset: 0 });
+      }
+      if (url.endsWith("/notifications/unread-count")) {
+        return makeResponse(config, 200, { unread_count: 0 });
+      }
+      if (url.endsWith("/ws/tickets")) {
+        throw makeHttpError(config, 503, { detail: "WS disabled" });
       }
       if (url.endsWith("/auth/logout")) {
         logoutPayload = (JSON.parse(String(config.data)) as { refresh_token: string })
