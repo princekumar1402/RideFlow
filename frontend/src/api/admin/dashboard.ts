@@ -1,0 +1,108 @@
+import { apiClient } from "@/api/client";
+import type {
+  AdminAuditLogListResponse,
+  AdminDeliverySummaryStats,
+  AdminDriverListResponse,
+  AdminPayoutRead,
+  AdminStatusResponse,
+  AdminVehicleListResponse,
+  FinancialDiscrepancyRead,
+  FinancialReconciliationRunRead,
+} from "@/types/admin";
+
+export async function getAdminStatus(): Promise<AdminStatusResponse> {
+  const response = await apiClient.get<AdminStatusResponse>("/admin/status");
+  return response.data;
+}
+
+export async function listAdminDrivers(params?: {
+  approval_status?: string;
+  onboarding_status?: string;
+  availability_status?: string;
+  city?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AdminDriverListResponse> {
+  const response = await apiClient.get<AdminDriverListResponse>("/admin/drivers", {
+    params,
+  });
+  return response.data;
+}
+
+export async function listAdminVehicles(params?: {
+  verification_status?: string;
+  vehicle_type?: string;
+  is_active?: boolean;
+  driver_profile_id?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AdminVehicleListResponse> {
+  const response = await apiClient.get<AdminVehicleListResponse>(
+    "/admin/vehicles",
+    { params },
+  );
+  return response.data;
+}
+
+export async function listAdminPendingPayouts(params?: {
+  limit?: number;
+  offset?: number;
+}): Promise<AdminPayoutRead[]> {
+  const response = await apiClient.get<AdminPayoutRead[]>(
+    "/admin/payouts/pending",
+    { params },
+  );
+  return response.data;
+}
+
+export async function listAdminReconciliationRuns(params?: {
+  run_status?: string;
+  run_type?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<FinancialReconciliationRunRead[]> {
+  const response = await apiClient.get<FinancialReconciliationRunRead[]>(
+    "/admin/reconciliation/runs",
+    { params },
+  );
+  return response.data;
+}
+
+export async function listAdminDiscrepancies(params?: {
+  disc_status?: string;
+  severity?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<FinancialDiscrepancyRead[]> {
+  const response = await apiClient.get<FinancialDiscrepancyRead[]>(
+    "/admin/reconciliation/discrepancies",
+    { params },
+  );
+  return response.data;
+}
+
+export async function getAdminNotificationSummary(
+  lookbackHours = 24,
+): Promise<AdminDeliverySummaryStats> {
+  const response = await apiClient.get<AdminDeliverySummaryStats>(
+    "/admin/notifications/summary",
+    { params: { lookback_hours: lookbackHours } },
+  );
+  return response.data;
+}
+
+export async function listAdminAuditLogs(params?: {
+  action?: string;
+  target_type?: string;
+  admin_user_id?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AdminAuditLogListResponse> {
+  const response = await apiClient.get<AdminAuditLogListResponse>(
+    "/admin/audit-logs",
+    { params },
+  );
+  return response.data;
+}

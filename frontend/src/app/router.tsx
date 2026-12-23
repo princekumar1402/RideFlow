@@ -1,3 +1,4 @@
+import { Suspense, lazy, type ComponentType } from "react";
 import { createBrowserRouter, type RouteObject } from "react-router-dom";
 import {
   ProtectedRoute,
@@ -5,10 +6,10 @@ import {
   RoleHomeRedirect,
 } from "@/auth/RouteGuards";
 import { RootLayout } from "@/layouts/RootLayout";
+import { AdminLayout } from "@/layouts/AdminLayout";
 import { DriverLayout } from "@/layouts/DriverLayout";
 import { PassengerLayout } from "@/layouts/PassengerLayout";
 import { HealthPage } from "@/pages/HealthPage";
-import { AdminHomePage } from "@/pages/admin";
 import { AdminLoginPage, LoginPage, RegisterPage } from "@/pages/auth";
 import {
   DriverActiveTripPage,
@@ -32,6 +33,107 @@ import {
   RideHistoryPage,
   TripDetailsPage,
 } from "@/pages/passenger";
+
+function AdminRouteFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex min-h-[240px] items-center justify-center p-6 text-body-sm text-secondary-text"
+    >
+      Loading admin view...
+    </div>
+  );
+}
+
+function withAdminSuspense(Component: ComponentType) {
+  return (
+    <Suspense fallback={<AdminRouteFallback />}>
+      <Component />
+    </Suspense>
+  );
+}
+
+const AdminDashboardPage = lazy(() =>
+  import("@/pages/admin/AdminDashboardPage").then((m) => ({
+    default: m.AdminDashboardPage,
+  })),
+);
+const AdminDriversPage = lazy(() =>
+  import("@/pages/admin/AdminDriversPage").then((m) => ({
+    default: m.AdminDriversPage,
+  })),
+);
+const AdminDriverDetailPage = lazy(() =>
+  import("@/pages/admin/AdminDriverDetailPage").then((m) => ({
+    default: m.AdminDriverDetailPage,
+  })),
+);
+const AdminVehiclesPage = lazy(() =>
+  import("@/pages/admin/AdminVehiclesPage").then((m) => ({
+    default: m.AdminVehiclesPage,
+  })),
+);
+const AdminVehicleDetailPage = lazy(() =>
+  import("@/pages/admin/AdminVehicleDetailPage").then((m) => ({
+    default: m.AdminVehicleDetailPage,
+  })),
+);
+const AdminDispatchPage = lazy(() =>
+  import("@/pages/admin/AdminDispatchPage").then((m) => ({
+    default: m.AdminDispatchPage,
+  })),
+);
+const AdminRidesPage = lazy(() =>
+  import("@/pages/admin/AdminRidesPage").then((m) => ({
+    default: m.AdminRidesPage,
+  })),
+);
+const AdminPaymentsPage = lazy(() =>
+  import("@/pages/admin/AdminPaymentsPage").then((m) => ({
+    default: m.AdminPaymentsPage,
+  })),
+);
+const AdminPassengersPage = lazy(() =>
+  import("@/pages/admin/AdminPassengersPage").then((m) => ({
+    default: m.AdminPassengersPage,
+  })),
+);
+const AdminPayoutsPage = lazy(() =>
+  import("@/pages/admin/AdminPayoutsPage").then((m) => ({
+    default: m.AdminPayoutsPage,
+  })),
+);
+const AdminReconciliationPage = lazy(() =>
+  import("@/pages/admin/AdminReconciliationPage").then((m) => ({
+    default: m.AdminReconciliationPage,
+  })),
+);
+const AdminDiscrepanciesPage = lazy(() =>
+  import("@/pages/admin/AdminDiscrepanciesPage").then((m) => ({
+    default: m.AdminDiscrepanciesPage,
+  })),
+);
+const AdminNotificationsPage = lazy(() =>
+  import("@/pages/admin/AdminNotificationsPage").then((m) => ({
+    default: m.AdminNotificationsPage,
+  })),
+);
+const AdminAuditLogsPage = lazy(() =>
+  import("@/pages/admin/AdminAuditLogsPage").then((m) => ({
+    default: m.AdminAuditLogsPage,
+  })),
+);
+const AdminProfilePage = lazy(() =>
+  import("@/pages/admin/AdminProfilePage").then((m) => ({
+    default: m.AdminProfilePage,
+  })),
+);
+const AdminNotFoundPage = lazy(() =>
+  import("@/pages/admin/AdminNotFoundPage").then((m) => ({
+    default: m.AdminNotFoundPage,
+  })),
+);
 
 export const appRoutes: RouteObject[] = [
   {
@@ -165,8 +267,74 @@ export const appRoutes: RouteObject[] = [
     element: <ProtectedRoute allowedRoles={["admin"]} loginPath="/admin/login" />,
     children: [
       {
-        path: "/admin/*",
-        element: <AdminHomePage />,
+        path: "/admin",
+        element: <AdminLayout />,
+        children: [
+          {
+            index: true,
+            element: withAdminSuspense(AdminDashboardPage),
+          },
+          {
+            path: "drivers",
+            element: withAdminSuspense(AdminDriversPage),
+          },
+          {
+            path: "drivers/:driverId",
+            element: withAdminSuspense(AdminDriverDetailPage),
+          },
+          {
+            path: "vehicles",
+            element: withAdminSuspense(AdminVehiclesPage),
+          },
+          {
+            path: "vehicles/:vehicleId",
+            element: withAdminSuspense(AdminVehicleDetailPage),
+          },
+          {
+            path: "dispatch",
+            element: withAdminSuspense(AdminDispatchPage),
+          },
+          {
+            path: "rides",
+            element: withAdminSuspense(AdminRidesPage),
+          },
+          {
+            path: "payments",
+            element: withAdminSuspense(AdminPaymentsPage),
+          },
+          {
+            path: "passengers",
+            element: withAdminSuspense(AdminPassengersPage),
+          },
+          {
+            path: "payouts",
+            element: withAdminSuspense(AdminPayoutsPage),
+          },
+          {
+            path: "reconciliation",
+            element: withAdminSuspense(AdminReconciliationPage),
+          },
+          {
+            path: "reconciliation/discrepancies",
+            element: withAdminSuspense(AdminDiscrepanciesPage),
+          },
+          {
+            path: "notifications",
+            element: withAdminSuspense(AdminNotificationsPage),
+          },
+          {
+            path: "audit-logs",
+            element: withAdminSuspense(AdminAuditLogsPage),
+          },
+          {
+            path: "profile",
+            element: withAdminSuspense(AdminProfilePage),
+          },
+          {
+            path: "*",
+            element: withAdminSuspense(AdminNotFoundPage),
+          },
+        ],
       },
     ],
   },
