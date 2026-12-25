@@ -141,7 +141,22 @@ async def _cleanup(
                 await session.execute(delete(TripFare).where(TripFare.trip_id.in_(trip_ids)))
                 await session.execute(delete(Trip).where(Trip.id.in_(trip_ids)))
             if emails:
+                from sqlalchemy import text
+                from app.modules.payments.models import FinancialAuditLog
+
                 normalized = [e.strip().lower() for e in emails]
+                u_ids_subq = select(User.id).where(User.email.in_(normalized))
+                await session.execute(
+                    text("ALTER TABLE financial_audit_logs DISABLE TRIGGER trg_financial_audit_logs_immutable")
+                )
+                try:
+                    await session.execute(
+                        delete(FinancialAuditLog).where(FinancialAuditLog.admin_user_id.in_(u_ids_subq))
+                    )
+                finally:
+                    await session.execute(
+                        text("ALTER TABLE financial_audit_logs ENABLE TRIGGER trg_financial_audit_logs_immutable")
+                    )
                 await session.execute(delete(User).where(User.email.in_(normalized)))
 
 
@@ -393,7 +408,8 @@ class TestRefundServiceAndAtMostOnce:
                     headers=_headers(p_tok),
                 )
                 assert list_pass.status_code == 200
-                assert len(list_pass.json()) == 2
+                assert list_pass.json()["total"] == 2
+                assert len(list_pass.json()["items"]) == 2
 
             async with async_session_factory() as session:
                 p_db = await session.get(Payment, payment.id)

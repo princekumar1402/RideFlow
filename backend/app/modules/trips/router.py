@@ -30,7 +30,8 @@ from app.modules.tracking.service import (
     TripLocationHistoryService,
     TripTrackingService,
 )
-from app.modules.trips.schemas import TripCancelRequest, TripRead
+from app.modules.trips.models import TripStatus
+from app.modules.trips.schemas import TripCancelRequest, TripListResponse, TripRead
 from app.modules.trips.service import (
     DispatchNotFoundForTripError,
     InvalidDispatchForTripError,
@@ -129,6 +130,57 @@ async def create_trip_from_dispatch(
             current_user=current_user,
             dispatch_id=dispatch_id,
         )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "",
+    response_model=TripListResponse,
+    summary="List trips scoped to the authenticated user's role",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to list trips"},
+    },
+)
+async def list_trips(
+    status_filter: TripStatus | None = Query(
+        default=None,
+        alias="status",
+        description="Optional filter by trip status.",
+    ),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripListResponse:
+    """List trips newest-first, scoped to passenger, driver, or all for admin."""
+    try:
+        return await trip_service.list_trips(
+            current_user=current_user,
+            status_filter=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/active",
+    response_model=TripRead | None,
+    summary="Retrieve the authenticated user's active Trip",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+    },
+)
+async def get_active_trip(
+    current_user: User = Depends(get_current_user),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead | None:
+    """Return the caller's active non-terminal Trip (`created`, `accepted`, `in_progress`), or null."""
+    try:
+        return await trip_service.get_active_trip(current_user=current_user)
     except TripError as exc:
         _raise_trip_http_error(exc)
 

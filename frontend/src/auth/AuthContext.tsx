@@ -60,6 +60,7 @@ export interface AuthContextValue {
   user: UserRead | null;
   accessToken: string | null;
   profileBootstrapPending: ProfileBootstrapPending | null;
+  reloginNotice: string | null;
   login: (payload: UserLoginRequest) => Promise<UserRead>;
   loginAdmin: (payload: UserLoginRequest) => Promise<UserRead>;
   registerAndBootstrap: (
@@ -69,6 +70,9 @@ export interface AuthContextValue {
     payload: ProfileCompletionFormValues
   ) => Promise<void>;
   dismissProfileBootstrapPending: () => void;
+  updateUser: (nextUser: UserRead) => void;
+  reloadCurrentUser: () => Promise<UserRead | null>;
+  clearSessionForRelogin: (notice?: string) => void;
   logout: () => Promise<void>;
   refreshSession: () => Promise<UserRead | null>;
 }
@@ -85,6 +89,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   );
   const [profileBootstrapPending, setProfileBootstrapPending] =
     useState<ProfileBootstrapPending | null>(null);
+  const [reloginNotice, setReloginNotice] = useState<string | null>(null);
 
   const resetLocalSession = useCallback(() => {
     clearTokens();
@@ -193,7 +198,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setAccessTokenState(getAccessToken());
         setUser(me);
         setProfileBootstrapPending(null);
+        setReloginNotice(null);
         setStatus("authenticated");
+        queryClient.clear();
         return me;
       } catch (err) {
         resetLocalSession();
@@ -226,7 +233,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setAccessTokenState(getAccessToken());
         setUser(me);
         setProfileBootstrapPending(null);
+        setReloginNotice(null);
         setStatus("authenticated");
+        queryClient.clear();
         return me;
       } catch (err) {
         if (!(err instanceof AdminAccessDeniedError)) {
@@ -348,6 +357,31 @@ export function AuthProvider({ children }: PropsWithChildren) {
     setProfileBootstrapPending(null);
   }, []);
 
+  const updateUser = useCallback((nextUser: UserRead) => {
+    setUser(nextUser);
+  }, []);
+
+  const reloadCurrentUser = useCallback(async (): Promise<UserRead | null> => {
+    if (!getAccessToken() && !getRefreshToken()) {
+      return null;
+    }
+    try {
+      const me = await getCurrentUserApi();
+      setUser(me);
+      return me;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const clearSessionForRelogin = useCallback(
+    (notice?: string) => {
+      resetLocalSession();
+      setReloginNotice(notice ?? null);
+    },
+    [resetLocalSession]
+  );
+
   const logout = useCallback(async (): Promise<void> => {
     const refreshToken = getRefreshToken();
     try {
@@ -367,11 +401,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
       user,
       accessToken,
       profileBootstrapPending,
+      reloginNotice,
       login,
       loginAdmin,
       registerAndBootstrap,
       retryProfileBootstrap,
       dismissProfileBootstrapPending,
+      updateUser,
+      reloadCurrentUser,
+      clearSessionForRelogin,
       logout,
       refreshSession,
     }),
@@ -380,11 +418,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
       user,
       accessToken,
       profileBootstrapPending,
+      reloginNotice,
       login,
       loginAdmin,
       registerAndBootstrap,
       retryProfileBootstrap,
       dismissProfileBootstrapPending,
+      updateUser,
+      reloadCurrentUser,
+      clearSessionForRelogin,
       logout,
       refreshSession,
     ]

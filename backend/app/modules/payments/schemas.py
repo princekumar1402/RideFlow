@@ -241,6 +241,31 @@ class CancellationChargeRead(BaseModel):
     updated_at: datetime
 
 
+class CancellationChargePayResponse(BaseModel):
+    """Response for `POST /api/v1/trips/{trip_id}/cancellation-charge/pay`."""
+
+    cancellation_charge: CancellationChargeRead
+    payment: PaymentRead
+    checkout_order_id: str | None
+    checkout_key_id: str | None
+
+
+class CancellationChargeWaiveRequest(BaseModel):
+    """Request payload for `POST /api/v1/admin/trips/{trip_id}/cancellation-charge/waive`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=10, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 10:
+            raise ValueError("reason must contain at least 10 non-whitespace characters.")
+        return cleaned
+
+
 class DriverEarningsSummaryRead(BaseModel):
     """Safe driver earnings and balance summary (`GET /api/v1/drivers/me/earnings/summary`)."""
 
@@ -556,3 +581,53 @@ class FinancialAuditLogRead(BaseModel):
     before_state: dict[str, Any] | None
     after_state: dict[str, Any] | None
     created_at: datetime
+
+
+class ManualPayoutBatchPrepareRequest(BaseModel):
+    """Request payload for `POST /api/v1/admin/payouts/batches/prepare`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    payout_ids: list[uuid.UUID] | None = Field(default=None, max_length=100)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class ManualPayoutBatchRead(BaseModel):
+    """Safe summary of a prepared manual bank-transfer payout batch."""
+
+    batch_reference: str
+    provider: PayoutProvider
+    payout_count: int
+    total_amount_paise: int
+    items: list[DriverPayoutRead]
+
+
+class ManualPayoutSettleRequest(BaseModel):
+    """
+    Request payload for `POST /api/v1/admin/payouts/{payout_id}/settle-manual`.
+    Records final bank-batch settlement outcome (`paid`, `failed`, or `reversed`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["paid", "failed", "reversed"]
+    bank_reference: str | None = Field(default=None, min_length=3, max_length=128)
+    reason: str = Field(..., min_length=10, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_manual_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 10:
+            raise ValueError("reason must contain at least 10 non-whitespace characters.")
+        return cleaned
+
+    @field_validator("bank_reference")
+    @classmethod
+    def validate_bank_reference(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("bank_reference must contain at least 3 characters.")
+        return cleaned

@@ -272,20 +272,25 @@ describe("M13.2D Admin Notifications & Audit Logs", () => {
         });
       }
       if (url.endsWith("/admin/reconciliation/audit-logs")) {
-        return makeResponse(config, 200, [
-          {
-            id: "faud-1",
-            admin_user_id: "usr-admin-1",
-            action: "manual_retry_delivery",
-            entity_type: "notification_delivery",
-            entity_id: "del-1",
-            discrepancy_id: null,
-            reason: "Provider recovered, retrying payout email",
-            before_state: { status: "failed" },
-            after_state: { status: "retryable" },
-            created_at: "2026-12-15T10:05:00Z",
-          },
-        ]);
+        return makeResponse(config, 200, {
+          items: [
+            {
+              id: "faud-1",
+              admin_user_id: "usr-admin-1",
+              action: "manual_retry_delivery",
+              entity_type: "notification_delivery",
+              entity_id: "del-1",
+              discrepancy_id: null,
+              reason: "Provider recovered, retrying payout email",
+              before_state: { status: "failed" },
+              after_state: { status: "retryable" },
+              created_at: "2026-12-15T10:05:00Z",
+            },
+          ],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        });
       }
       throw new Error(`Unhandled URL: ${url}`);
     };

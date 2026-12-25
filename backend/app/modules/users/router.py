@@ -22,6 +22,7 @@ from app.modules.users.schemas import (
     PassengerProfileUpdate,
     PassengerProfileUpsert,
     UserRead,
+    UserSelfUpdateRequest,
 )
 from app.modules.users.service import (
     DeactivationConfirmationError,
@@ -55,6 +56,25 @@ async def read_current_user(
 ) -> UserRead:
     """Return the authenticated user's safe identity without sensitive fields."""
     return UserRead.model_validate(current_user)
+
+
+@router.patch(
+    "/me",
+    response_model=UserRead,
+    summary="Update current authenticated user's display name",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Account is inactive"},
+        422: {"description": "Validation error or protected field modification rejected"},
+    },
+)
+async def patch_current_user(
+    payload: UserSelfUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    user_service: UserService = Depends(get_user_service),
+) -> UserRead:
+    """Update only permitted self-service identity fields (`full_name`) for the caller."""
+    return await user_service.update_current_user(current_user, payload)
 
 
 @router.get(

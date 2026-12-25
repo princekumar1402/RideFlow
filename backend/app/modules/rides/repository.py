@@ -10,7 +10,7 @@ from typing import Any
 import uuid
 
 from geoalchemy2 import Geography
-from sqlalchemy import cast, func, select
+from sqlalchemy import and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.rides.models import (
@@ -160,6 +160,94 @@ class RideRepository:
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
+    async def has_active_dispatch_or_trip(self, ride_id: uuid.UUID) -> bool:
+        """
+        Return True if `ride_id` has an active Trip (`created`, `accepted`, `in_progress`)
+        or an active RideDispatch (`searching`, `matched`).
+        """
+        from app.modules.dispatch.models import DispatchStatus, RideDispatch
+        from app.modules.trips.models import Trip, TripStatus
+
+        active_trip_exists = exists(
+            select(Trip.id).where(
+                Trip.ride_request_id == ride_id,
+                Trip.status.in_([
+                    TripStatus.CREATED,
+                    TripStatus.ACCEPTED,
+                    TripStatus.IN_PROGRESS,
+                ]),
+            )
+        )
+        active_dispatch_exists = exists(
+            select(RideDispatch.id).where(
+                RideDispatch.ride_request_id == ride_id,
+                RideDispatch.status.in_([
+                    DispatchStatus.SEARCHING,
+                    DispatchStatus.MATCHED,
+                ]),
+            )
+        )
+        stmt = select(or_(active_trip_exists, active_dispatch_exists))
+        return bool((await self.session.execute(stmt)).scalar_one())
+
+    async def get_active_for_passenger_with_context(
+        self, passenger_id: uuid.UUID
+    ) -> tuple[RideRequest, uuid.UUID | None, Any, uuid.UUID | None, Any, uuid.UUID | None] | None:
+        """
+        Fetch the passenger's current non-terminal RideRequest along with linked
+        active dispatch, trip, and fare quote IDs in a single query.
+        """
+        from app.modules.dispatch.models import DispatchStatus, RideDispatch
+        from app.modules.fares.models import FareQuote
+        from app.modules.trips.models import Trip, TripStatus
+
+        stmt = (
+            select(
+                RideRequest,
+                RideDispatch.id.label("dispatch_id"),
+                RideDispatch.status.label("dispatch_status"),
+                Trip.id.label("trip_id"),
+                Trip.status.label("trip_status"),
+                FareQuote.id.label("fare_quote_id"),
+            )
+            .outerjoin(Trip, Trip.ride_request_id == RideRequest.id)
+            .outerjoin(
+                RideDispatch,
+                and_(
+                    RideDispatch.ride_request_id == RideRequest.id,
+                    RideDispatch.status.in_([
+                        DispatchStatus.SEARCHING,
+                        DispatchStatus.MATCHED,
+                    ]),
+                ),
+            )
+            .outerjoin(FareQuote, FareQuote.ride_request_id == RideRequest.id)
+            .where(
+                RideRequest.passenger_id == passenger_id,
+                or_(
+                    RideRequest.status == RideRequestStatus.REQUESTED,
+                    Trip.status.in_([
+                        TripStatus.CREATED,
+                        TripStatus.ACCEPTED,
+                        TripStatus.IN_PROGRESS,
+                    ]),
+                ),
+            )
+            .order_by(RideRequest.created_at.desc(), RideRequest.id.desc())
+            .limit(1)
+        )
+        row = (await self.session.execute(stmt)).first()
+        if row is None:
+            return None
+        return (
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            row[5],
+        )
+
     async def expire_stale_for_passenger(
         self,
         passenger_id: uuid.UUID,
@@ -169,14 +257,39 @@ class RideRepository:
         """
         Lock and transition any stale `REQUESTED` ride (`expires_at <= now`)
         belonging to `passenger_id` to `EXPIRED`, recording `expired_at = now`.
+        Excludes rides with an active Trip or active RideDispatch.
         Returns the number of newly expired records.
         """
+        from app.modules.dispatch.models import DispatchStatus, RideDispatch
+        from app.modules.trips.models import Trip, TripStatus
+
+        active_trip_exists = exists(
+            select(Trip.id).where(
+                Trip.ride_request_id == RideRequest.id,
+                Trip.status.in_([
+                    TripStatus.CREATED,
+                    TripStatus.ACCEPTED,
+                    TripStatus.IN_PROGRESS,
+                ]),
+            )
+        )
+        active_dispatch_exists = exists(
+            select(RideDispatch.id).where(
+                RideDispatch.ride_request_id == RideRequest.id,
+                RideDispatch.status.in_([
+                    DispatchStatus.SEARCHING,
+                    DispatchStatus.MATCHED,
+                ]),
+            )
+        )
         stmt = (
             select(RideRequest)
             .where(
                 RideRequest.passenger_id == passenger_id,
                 RideRequest.status == RideRequestStatus.REQUESTED,
                 RideRequest.expires_at <= now,
+                ~active_trip_exists,
+                ~active_dispatch_exists,
             )
             .with_for_update()
             .execution_options(populate_existing=True)

@@ -27,6 +27,7 @@ from sqlalchemy import (
     Numeric,
     String,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -119,6 +120,12 @@ class FareQuote(Base, UUIDPrimaryKeyMixin):
         CheckConstraint("surge_multiplier >= 1.00", name="surge_min"),
         Index("ix_fare_quotes_passenger_created_at", passenger_id, created_at),
         Index("ix_fare_quotes_ride_request_id", ride_request_id),
+        Index(
+            "uq_fare_quotes_ride_request_id",
+            ride_request_id,
+            unique=True,
+            postgresql_where=text("ride_request_id IS NOT NULL"),
+        ),
     )
 
 

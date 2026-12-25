@@ -268,6 +268,25 @@ export function FindingDriverPage({
                     <p className="text-body-sm">
                       Checking dispatch availability automatically.
                     </p>
+                    {dispatch?.attempt_count != null ? (
+                      <p className="mt-1 text-label-sm">
+                        Dispatch attempt: {dispatch.attempt_count}
+                      </p>
+                    ) : null}
+                    {dispatch?.offer_expires_at ? (
+                      <p className="text-label-sm">
+                        Offer expires at{" "}
+                        {new Date(dispatch.offer_expires_at).toLocaleTimeString(
+                          "en-IN"
+                        )}
+                      </p>
+                    ) : null}
+                    {dispatch?.estimated_fare_paise != null ? (
+                      <p className="text-label-sm">
+                        Estimated fare: ₹
+                        {(dispatch.estimated_fare_paise / 100).toFixed(2)}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
               ) : null}
@@ -292,6 +311,12 @@ export function FindingDriverPage({
                       <p className="text-body-sm">
                         Candidate distance:{" "}
                         {(dispatch.candidate_distance / 1000).toFixed(2)} km
+                      </p>
+                    ) : null}
+                    {dispatch.estimated_fare_paise != null ? (
+                      <p className="text-body-sm">
+                        Estimated fare: ₹
+                        {(dispatch.estimated_fare_paise / 100).toFixed(2)}
                       </p>
                     ) : null}
                     {matchedTrip ? (
@@ -328,6 +353,18 @@ export function FindingDriverPage({
                         "No eligible drivers are currently available near your pickup location."}
                     </p>
                   </div>
+                </div>
+              ) : null}
+
+              {dispatch?.status === "expired" &&
+              ride.status !== "cancelled" &&
+              ride.status !== "expired" ? (
+                <div
+                  role="status"
+                  className="rounded border border-warning/30 bg-warning-container p-gutter-md text-body-sm text-warning-on-container"
+                >
+                  The previous driver offer expired. You can retry dispatch or
+                  cancel your ride request.
                 </div>
               ) : null}
 

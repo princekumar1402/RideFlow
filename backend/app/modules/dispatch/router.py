@@ -10,16 +10,19 @@ Exposes provisional driver dispatch endpoints:
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db_session
-from app.modules.auth.dependencies import get_current_user
+from app.modules.auth.dependencies import get_current_user, require_driver
 from app.modules.dispatch.schemas import (
     DispatchCancelRequest,
     DispatchCreateRequest,
+    DispatchDeclineRequest,
+    DispatchDeclineResponse,
     DispatchRead,
 )
+from app.modules.trips.schemas import TripRead
 from app.modules.dispatch.service import (
     ActiveDispatchAlreadyExistsError,
     DispatchError,
@@ -178,6 +181,62 @@ async def cancel_dispatch(
             current_user=current_user,
             dispatch_id=dispatch_id,
             payload=payload,
+        )
+    except DispatchError as exc:
+        _raise_dispatch_http_error(exc)
+
+
+@router.post(
+    "/{dispatch_id}/decline",
+    response_model=DispatchDeclineResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Decline an active dispatch offer as the assigned driver",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active assigned driver"},
+        404: {"description": "Dispatch not found"},
+        409: {"description": "Offer expired, already responded, or unavailable"},
+    },
+)
+async def decline_dispatch_offer(
+    dispatch_id: uuid.UUID,
+    payload: DispatchDeclineRequest | None = Body(default=None),
+    current_driver: User = Depends(require_driver),
+    dispatch_service: DispatchService = Depends(get_dispatch_service),
+) -> DispatchDeclineResponse:
+    """Decline a matched offer and immediately cascade to the next eligible driver."""
+    try:
+        return await dispatch_service.decline_offer(
+            current_driver=current_driver,
+            dispatch_id=dispatch_id,
+            payload=payload,
+        )
+    except DispatchError as exc:
+        _raise_dispatch_http_error(exc)
+
+
+@router.post(
+    "/{dispatch_id}/accept",
+    response_model=TripRead,
+    status_code=status.HTTP_200_OK,
+    summary="Atomically accept an active dispatch offer as the assigned driver",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active assigned driver"},
+        404: {"description": "Dispatch not found"},
+        409: {"description": "Offer expired, already accepted/declined, or driver ineligible"},
+    },
+)
+async def accept_dispatch_offer(
+    dispatch_id: uuid.UUID,
+    current_driver: User = Depends(require_driver),
+    dispatch_service: DispatchService = Depends(get_dispatch_service),
+) -> TripRead:
+    """Atomically create and accept a Trip from an active MATCHED dispatch offer."""
+    try:
+        return await dispatch_service.accept_offer(
+            current_driver=current_driver,
+            dispatch_id=dispatch_id,
         )
     except DispatchError as exc:
         _raise_dispatch_http_error(exc)

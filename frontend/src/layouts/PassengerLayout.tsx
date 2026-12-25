@@ -21,6 +21,8 @@ import {
   usePassengerProfileQuery,
   useUnreadNotificationCountQuery,
 } from "@/hooks/passenger";
+import { useActiveRideQuery } from "@/hooks/passenger/usePassengerRides";
+import { useActivePassengerTripQuery } from "@/hooks/passenger/usePassengerTrips";
 import { cn } from "@/lib/utils";
 
 interface NavItemConfig {
@@ -88,10 +90,20 @@ export function PassengerLayout() {
     notificationWs.connectionStatus === "connected" ? false : 30_000;
 
   const { data: profile } = usePassengerProfileQuery(Boolean(user));
+  const { data: activeTrip } = useActivePassengerTripQuery(Boolean(user));
+  const { data: activeRide } = useActiveRideQuery(Boolean(user));
   const { data: unreadData } = useUnreadNotificationCountQuery(
     Boolean(user),
     unreadPollInterval,
   );
+
+  const activeTripRoute = activeTrip?.id
+    ? `/passenger/trips/${activeTrip.id}`
+    : activeRide?.trip_id
+      ? `/passenger/trips/${activeRide.trip_id}`
+      : activeRide?.id
+        ? `/passenger/rides/${activeRide.id}/finding`
+        : undefined;
 
   const unreadCount = unreadData?.unread_count ?? 0;
   const displayName = profile?.full_name || user?.email || "Passenger";
@@ -102,7 +114,7 @@ export function PassengerLayout() {
     { label: "Dashboard", to: "/passenger", icon: LayoutDashboard },
     { label: "Book a Ride", to: "/passenger/book", icon: MapPinPlus },
     { label: "Ride Requests", to: "/passenger/rides", icon: History },
-    { label: "Active Trip", icon: Navigation },
+    { label: "Active Trip", to: activeTripRoute, icon: Navigation },
     { label: "Payments", to: "/passenger/payments", icon: ReceiptText },
     { label: "Refunds", to: "/passenger/refunds", icon: CreditCard },
     {

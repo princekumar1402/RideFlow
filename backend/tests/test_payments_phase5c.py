@@ -191,6 +191,26 @@ async def _cleanup(
                     delete(DriverProfile).where(DriverProfile.id.in_(driver_ids))
                 )
             if emails:
+                from app.modules.payments.models import FinancialAuditLog
+
+                u_ids_subq = select(User.id).where(User.email.in_(emails))
+                await session.execute(
+                    text(
+                        "ALTER TABLE financial_audit_logs DISABLE TRIGGER trg_financial_audit_logs_immutable"
+                    )
+                )
+                try:
+                    await session.execute(
+                        delete(FinancialAuditLog).where(
+                            FinancialAuditLog.admin_user_id.in_(u_ids_subq)
+                        )
+                    )
+                finally:
+                    await session.execute(
+                        text(
+                            "ALTER TABLE financial_audit_logs ENABLE TRIGGER trg_financial_audit_logs_immutable"
+                        )
+                    )
                 await session.execute(delete(User).where(User.email.in_(emails)))
 
 
@@ -1221,7 +1241,7 @@ async def test_admin_payout_api_routes_and_disabled_provider_safety(
                 "/api/v1/admin/payouts/pending", headers=_headers(admin_token)
             )
             assert pend.status_code == 200
-            assert any(p["id"] == payout_id for p in pend.json())
+            assert any(p["id"] == payout_id for p in pend.json()["items"])
 
             # Non-admin denied
             non_admin = await client.post(

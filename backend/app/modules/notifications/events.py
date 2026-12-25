@@ -72,6 +72,47 @@ async def emit_dispatch_cancelled_in_tx(
     )
 
 
+async def emit_dispatch_offer_expired_in_tx(
+    session: AsyncSession,
+    *,
+    driver_user_id: uuid.UUID,
+    dispatch_id: uuid.UUID,
+    ride_id: uuid.UUID,
+    attempt_number: int,
+) -> None:
+    await NotificationService(session).enqueue_in_tx(
+        recipient_user_id=driver_user_id,
+        recipient_role=UserRole.DRIVER,
+        event_type="dispatch.offer_expired",
+        idempotency_key=f"dispatch.offer_expired:{dispatch_id}:{attempt_number}",
+        context={
+            "dispatch_id": str(dispatch_id),
+            "ride_id": str(ride_id),
+            "attempt_number": attempt_number,
+        },
+        source_entity_type="ride_dispatch",
+        source_entity_id=str(dispatch_id),
+    )
+
+
+async def emit_dispatch_no_drivers_found_in_tx(
+    session: AsyncSession,
+    *,
+    passenger_id: uuid.UUID,
+    dispatch_id: uuid.UUID,
+    ride_id: uuid.UUID,
+) -> None:
+    await NotificationService(session).enqueue_in_tx(
+        recipient_user_id=passenger_id,
+        recipient_role=UserRole.PASSENGER,
+        event_type="dispatch.no_drivers_found",
+        idempotency_key=f"dispatch.no_drivers_found:{dispatch_id}",
+        context={"dispatch_id": str(dispatch_id), "ride_id": str(ride_id)},
+        source_entity_type="ride_dispatch",
+        source_entity_id=str(dispatch_id),
+    )
+
+
 async def emit_driver_assigned_in_tx(
     session: AsyncSession,
     *,

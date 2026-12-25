@@ -73,6 +73,92 @@ export const profileCompletionSchema = z.object({
 
 export type ProfileCompletionFormValues = z.infer<typeof profileCompletionSchema>;
 
+export const forgotPasswordSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .min(1, "Email address is required.")
+    .email("Enter a valid email address.")
+    .transform((v) => v.toLowerCase()),
+});
+
+export type ForgotPasswordFormValues = z.infer<typeof forgotPasswordSchema>;
+
+export const resetPasswordSchema = z
+  .object({
+    token: z
+      .string()
+      .trim()
+      .min(1, "Reset token is required."),
+    new_password: z
+      .string()
+      .min(
+        REGISTER_PASSWORD_MIN_LENGTH,
+        `Password must be at least ${REGISTER_PASSWORD_MIN_LENGTH} characters.`
+      )
+      .max(
+        PASSWORD_MAX_LENGTH,
+        `Password must not exceed ${PASSWORD_MAX_LENGTH} characters.`
+      ),
+    confirm_password: z.string().min(1, "Please confirm your new password."),
+  })
+  .refine((data) => data.new_password === data.confirm_password, {
+    message: "Passwords do not match.",
+    path: ["confirm_password"],
+  });
+
+export type ResetPasswordFormValues = z.infer<typeof resetPasswordSchema>;
+
+export const changePasswordSchema = z
+  .object({
+    current_password: z
+      .string()
+      .min(1, "Current password is required.")
+      .max(
+        PASSWORD_MAX_LENGTH,
+        `Password must not exceed ${PASSWORD_MAX_LENGTH} characters.`
+      ),
+    new_password: z
+      .string()
+      .min(
+        REGISTER_PASSWORD_MIN_LENGTH,
+        `Password must be at least ${REGISTER_PASSWORD_MIN_LENGTH} characters.`
+      )
+      .max(
+        PASSWORD_MAX_LENGTH,
+        `Password must not exceed ${PASSWORD_MAX_LENGTH} characters.`
+      ),
+    confirm_password: z.string().min(1, "Please confirm your new password."),
+  })
+  .refine((data) => data.new_password === data.confirm_password, {
+    message: "Passwords do not match.",
+    path: ["confirm_password"],
+  })
+  .refine((data) => data.new_password !== data.current_password, {
+    message: "New password must be different from your current password.",
+    path: ["new_password"],
+  });
+
+export type ChangePasswordFormValues = z.infer<typeof changePasswordSchema>;
+
+export const verifyEmailSchema = z.object({
+  token: z.string().trim().min(1, "Verification token is required."),
+});
+
+export type VerifyEmailFormValues = z.infer<typeof verifyEmailSchema>;
+
+export const userIdentityFormSchema = z.object({
+  full_name: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v.length === 0 || (v.length >= 2 && v.length <= 100),
+      "Full name must be between 2 and 100 characters."
+    ),
+});
+
+export type UserIdentityFormValues = z.infer<typeof userIdentityFormSchema>;
+
 export function emptyToNull(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;

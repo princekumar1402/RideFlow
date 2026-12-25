@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertCircle, Info, Mail } from "lucide-react";
+import { AlertCircle, CheckCircle2, Mail } from "lucide-react";
 import { useForm } from "react-hook-form";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { resolvePostAuthDestination } from "@/auth/RouteGuards";
 import { AuthShell } from "@/components/auth/AuthShell";
@@ -16,10 +16,17 @@ import {
 } from "@/lib/validation";
 
 export function LoginPage() {
-  const { login } = useAuth();
+  const { login, reloginNotice } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const [serverError, setServerError] = useState<string | null>(null);
+  const routeNotice =
+    reloginNotice ??
+    (location.state as { notice?: string } | null | undefined)?.notice ??
+    (searchParams.get("passwordChanged") === "1"
+      ? "Password updated successfully. Please sign in with your new password."
+      : undefined);
 
   const {
     register,
@@ -58,6 +65,16 @@ export function LoginPage() {
       title="Sign in to your account"
       subtitle="Access Passenger, Driver, or Admin operations with your RideFlow credentials."
     >
+      {routeNotice ? (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded border border-success/30 bg-success-container p-gutter-md text-body-sm text-success-on-container"
+        >
+          <CheckCircle2 className="mt-0.5 h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+          <span>{routeNotice}</span>
+        </div>
+      ) : null}
+
       {serverError ? (
         <div
           role="alert"
@@ -146,17 +163,19 @@ export function LoginPage() {
         </Button>
       </form>
 
-      <div className="flex items-start gap-2 rounded border border-border bg-surface-subtle p-3">
-        <Info
-          className="mt-0.5 h-4 w-4 shrink-0 text-surface-on-subtle"
-          aria-hidden="true"
-        />
-        <p className="text-body-sm text-surface-on-subtle">
-          Authenticates via{" "}
-          <span className="font-mono text-mono-sm">POST /api/v1/auth/login</span>{" "}
-          with JWT access &amp; refresh tokens. Self-service password reset
-          requires future backend support.
-        </p>
+      <div className="flex items-center justify-between text-body-sm">
+        <Link
+          to="/forgot-password"
+          className="text-label-sm text-primary hover:text-primary-hover"
+        >
+          Forgot password?
+        </Link>
+        <Link
+          to="/verify-email"
+          className="text-label-sm text-secondary-text hover:text-foreground"
+        >
+          Verify email
+        </Link>
       </div>
 
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-gutter-sm text-body-sm">

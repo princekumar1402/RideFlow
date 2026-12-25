@@ -3,9 +3,29 @@ import type {
   TripCancelRequest,
   TripDriverLocationRead,
   TripFareRead,
+  TripListResponse,
   TripLocationHistoryPage,
   TripRead,
+  TripStatus,
 } from "@/types/passenger";
+
+export interface ListPassengerTripsParams {
+  status?: TripStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export async function getActivePassengerTrip(): Promise<TripRead | null> {
+  const response = await apiClient.get<TripRead | null>("/trips/active");
+  return response.data;
+}
+
+export async function listPassengerTrips(
+  params: ListPassengerTripsParams = {}
+): Promise<TripListResponse> {
+  const response = await apiClient.get<TripListResponse>("/trips", { params });
+  return response.data;
+}
 
 export async function getTripByRideId(rideId: string): Promise<TripRead> {
   const response = await apiClient.get<TripRead>(`/trips/rides/${rideId}`);

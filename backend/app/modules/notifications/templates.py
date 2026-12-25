@@ -149,6 +149,26 @@ _TEMPLATES: dict[str, NotificationTemplateSpec] = {
         title_template="Dispatch cancelled",
         body_template="The ride dispatch assignment was cancelled.",
     ),
+    "dispatch.offer_expired": NotificationTemplateSpec(
+        event_type="dispatch.offer_expired",
+        category=NotificationCategory.DISPATCH,
+        priority=NotificationPriority.NORMAL,
+        is_mandatory=False,
+        mandatory_channels=frozenset({NotificationChannel.IN_APP}),
+        default_email=False,
+        title_template="Ride offer expired",
+        body_template="The ride dispatch offer expired before acceptance.",
+    ),
+    "dispatch.no_drivers_found": NotificationTemplateSpec(
+        event_type="dispatch.no_drivers_found",
+        category=NotificationCategory.DISPATCH,
+        priority=NotificationPriority.HIGH,
+        is_mandatory=False,
+        mandatory_channels=frozenset({NotificationChannel.IN_APP}),
+        default_email=False,
+        title_template="No drivers available",
+        body_template="No available drivers could accept your ride request.",
+    ),
     "payment.succeeded": NotificationTemplateSpec(
         event_type="payment.succeeded",
         category=NotificationCategory.PAYMENT,
@@ -246,6 +266,18 @@ _TEMPLATES: dict[str, NotificationTemplateSpec] = {
         default_email=True,
         title_template="Payout failed",
         body_template="Your payout of {amount_display} failed or was reversed.",
+    ),
+    "payout.reversed": NotificationTemplateSpec(
+        event_type="payout.reversed",
+        category=NotificationCategory.PAYOUT,
+        priority=NotificationPriority.HIGH,
+        is_mandatory=True,
+        mandatory_channels=frozenset(
+            {NotificationChannel.IN_APP, NotificationChannel.EMAIL}
+        ),
+        default_email=True,
+        title_template="Payout reversed",
+        body_template="Your payout of {amount_display} was reversed and returned to your available balance.",
     ),
     "alert.refund_manual_review": NotificationTemplateSpec(
         event_type="alert.refund_manual_review",

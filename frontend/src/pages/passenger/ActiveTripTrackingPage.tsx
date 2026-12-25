@@ -320,31 +320,94 @@ export function ActiveTripTrackingPage({
               ) : null}
 
               {/* Route */}
-              {ride ? (
+              {ride || trip.pickup_address || trip.dropoff_address ? (
                 <div className="space-y-2 rounded border border-border bg-surface-subtle/50 p-3">
                   <div>
                     <span className="text-label-sm text-secondary-text">
                       Pickup
                     </span>
-                    <p className="text-foreground">{ride.pickup_address}</p>
+                    <p className="text-foreground">
+                      {ride?.pickup_address ?? trip.pickup_address ?? "—"}
+                    </p>
                   </div>
                   <div>
                     <span className="text-label-sm text-secondary-text">
                       Destination
                     </span>
-                    <p className="text-foreground">{ride.dropoff_address}</p>
+                    <p className="text-foreground">
+                      {ride?.dropoff_address ?? trip.dropoff_address ?? "—"}
+                    </p>
                   </div>
                 </div>
               ) : null}
 
               {/* Driver & Live Location */}
               <dl className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="text-secondary-text">Driver Profile ID</dt>
-                  <dd className="font-mono text-mono-sm text-foreground">
-                    {trip.driver_profile_id}
-                  </dd>
-                </div>
+                {trip.driver_name ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-secondary-text">Driver</dt>
+                    <dd className="font-medium text-foreground">
+                      {trip.driver_name}
+                    </dd>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-secondary-text">Driver Profile ID</dt>
+                    <dd className="font-mono text-mono-sm text-foreground">
+                      {trip.driver_profile_id}
+                    </dd>
+                  </div>
+                )}
+                {trip.vehicle_make ||
+                trip.vehicle_model ||
+                trip.vehicle_license_plate ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-secondary-text">Vehicle</dt>
+                    <dd className="text-right text-foreground">
+                      {[
+                        trip.vehicle_color,
+                        trip.vehicle_make,
+                        trip.vehicle_model,
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      {trip.vehicle_license_plate
+                        ? ` (${trip.vehicle_license_plate})`
+                        : ""}
+                    </dd>
+                  </div>
+                ) : null}
+                {trip.estimated_fare_paise != null ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-secondary-text">Estimated Fare</dt>
+                    <dd className="font-medium text-foreground">
+                      ₹{(trip.estimated_fare_paise / 100).toFixed(2)}
+                    </dd>
+                  </div>
+                ) : null}
+                {effectiveLocation?.eta_seconds != null ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-secondary-text">Estimated ETA</dt>
+                    <dd className="font-medium text-foreground">
+                      {Math.max(
+                        1,
+                        Math.round(effectiveLocation.eta_seconds / 60)
+                      )}{" "}
+                      min
+                    </dd>
+                  </div>
+                ) : null}
+                {effectiveLocation?.remaining_distance_meters != null ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-secondary-text">Remaining Distance</dt>
+                    <dd className="text-foreground">
+                      {(
+                        effectiveLocation.remaining_distance_meters / 1000
+                      ).toFixed(1)}{" "}
+                      km
+                    </dd>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-secondary-text">Location Freshness</dt>
                   <dd className="capitalize text-foreground">

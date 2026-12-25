@@ -3,19 +3,25 @@ import axios from "axios";
 import {
   cancelDriverTrip,
   completeDriverTrip,
+  getDriverActiveTrip,
   getDriverTrip,
   getDriverTripCancellationCharge,
   getDriverTripFare,
   getDriverTripLocation,
   getDriverTripPayment,
+  listDriverTrips,
   settleDriverCashPayment,
   startDriverTrip,
+  type ListDriverTripsParams,
 } from "@/api/driver/trips";
 import { driverQueryKeys } from "@/hooks/driver/useDriverProfile";
 import type { DriverTripRead } from "@/types/driver";
 import type { PaymentRead } from "@/types/passenger";
 
 export const driverTripQueryKeys = {
+  activeTrip: () => ["driver", "trips", "active"] as const,
+  trips: (params?: ListDriverTripsParams) =>
+    ["driver", "trips", params ?? "all"] as const,
   trip: (tripId: string) => ["driver", "trip", tripId] as const,
   location: (tripId: string) => ["driver", "trip", tripId, "location"] as const,
   fare: (tripId: string) => ["driver", "trip", tripId, "fare"] as const,
@@ -32,6 +38,27 @@ function shouldRetryTripQuery(failureCount: number, error: unknown): boolean {
     }
   }
   return failureCount < 1;
+}
+
+export function useDriverActiveTripQuery(enabled = true) {
+  return useQuery({
+    queryKey: driverTripQueryKeys.activeTrip(),
+    queryFn: () => getDriverActiveTrip(),
+    enabled,
+    retry: shouldRetryTripQuery,
+  });
+}
+
+export function useDriverTripsQuery(
+  params: ListDriverTripsParams = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: driverTripQueryKeys.trips(params),
+    queryFn: () => listDriverTrips(params),
+    enabled,
+    retry: shouldRetryTripQuery,
+  });
 }
 
 export function useDriverTripQuery(tripId: string | undefined, enabled = true) {
@@ -101,6 +128,7 @@ export function useStartDriverTripMutation() {
       void queryClient.invalidateQueries({
         queryKey: driverTripQueryKeys.trip(trip.id),
       });
+      void queryClient.invalidateQueries({ queryKey: ["driver", "trips"] });
       void queryClient.invalidateQueries({ queryKey: driverQueryKeys.profile() });
       void queryClient.invalidateQueries({
         queryKey: driverQueryKeys.availability(),
@@ -125,6 +153,7 @@ export function useCompleteDriverTripMutation() {
       void queryClient.invalidateQueries({
         queryKey: driverTripQueryKeys.payment(trip.id),
       });
+      void queryClient.invalidateQueries({ queryKey: ["driver", "trips"] });
       void queryClient.invalidateQueries({ queryKey: driverQueryKeys.profile() });
       void queryClient.invalidateQueries({
         queryKey: driverQueryKeys.availability(),
@@ -152,6 +181,7 @@ export function useCancelDriverTripMutation() {
       void queryClient.invalidateQueries({
         queryKey: driverTripQueryKeys.cancellationCharge(trip.id),
       });
+      void queryClient.invalidateQueries({ queryKey: ["driver", "trips"] });
       void queryClient.invalidateQueries({ queryKey: driverQueryKeys.profile() });
       void queryClient.invalidateQueries({
         queryKey: driverQueryKeys.availability(),

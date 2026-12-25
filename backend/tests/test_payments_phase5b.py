@@ -177,7 +177,27 @@ async def _cleanup(
                 await session.execute(delete(TripFare).where(TripFare.trip_id.in_(trip_ids)))
                 await session.execute(delete(Trip).where(Trip.id.in_(trip_ids)))
             if emails:
+                from app.modules.payments.models import FinancialAuditLog
+
                 normalized = [e.strip().lower() for e in emails]
+                u_ids_subq = select(User.id).where(User.email.in_(normalized))
+                await session.execute(
+                    text(
+                        "ALTER TABLE financial_audit_logs DISABLE TRIGGER trg_financial_audit_logs_immutable"
+                    )
+                )
+                try:
+                    await session.execute(
+                        delete(FinancialAuditLog).where(
+                            FinancialAuditLog.admin_user_id.in_(u_ids_subq)
+                        )
+                    )
+                finally:
+                    await session.execute(
+                        text(
+                            "ALTER TABLE financial_audit_logs ENABLE TRIGGER trg_financial_audit_logs_immutable"
+                        )
+                    )
                 await session.execute(delete(User).where(User.email.in_(normalized)))
 
 
@@ -559,7 +579,7 @@ class TestEarningsEligibilityConcurrencyAndCash:
                     headers=_headers(d_tok),
                 )
                 assert led.status_code == 200
-                types = [e["entry_type"] for e in led.json()]
+                types = [e["entry_type"] for e in led.json()["items"]]
                 assert "trip_earning_credit" in types
                 assert "cash_commission_debit" in types
 

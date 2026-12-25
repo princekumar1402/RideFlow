@@ -221,6 +221,89 @@ class FakePayoutGatewayAdapter:
         return [self._payouts[pid] for pid in ids if pid in self._payouts]
 
 
+class ManualBankTransferPayoutGatewayAdapter:
+    """
+    Manual bank-batch payout provider (`PayoutProvider.BANK_TRANSFER`).
+
+    Prepares payouts for offline bank-batch settlement (`status="processing"`)
+    without initiating any live bank transfer or external network call.
+    Final settlement (`paid`, `failed`, or `reversed`) is recorded explicitly
+    by an Admin via the manual settlement workflow.
+    """
+
+    provider = PayoutProvider.BANK_TRANSFER
+
+    async def create_payout(
+        self,
+        *,
+        amount_paise: int,
+        currency: str,
+        reference_id: str,
+        fund_account_token: str,
+        mode: str = "NEFT",
+    ) -> GatewayPayoutResult:
+        batch_payout_id = f"mbatch_{reference_id}"
+        return GatewayPayoutResult(
+            payout_id=batch_payout_id,
+            reference_id=reference_id,
+            amount_paise=amount_paise,
+            currency=currency.strip().upper(),
+            status="processing",
+            sanitized_response={
+                "provider": "bank_transfer",
+                "mode": "manual_batch",
+                "transfer_mode": mode,
+                "reference_id": reference_id,
+                "payout_id": batch_payout_id,
+                "status": "processing",
+            },
+        )
+
+    async def fetch_payout(
+        self,
+        *,
+        payout_id: str,
+    ) -> GatewayPayoutResult:
+        ref = payout_id.removeprefix("mbatch_")
+        return GatewayPayoutResult(
+            payout_id=payout_id,
+            reference_id=ref,
+            amount_paise=0,
+            currency=settings.PAYOUT_CURRENCY,
+            status="processing",
+            sanitized_response={
+                "provider": "bank_transfer",
+                "mode": "manual_batch",
+                "payout_id": payout_id,
+                "reference_id": ref,
+                "status": "processing",
+            },
+        )
+
+    async def fetch_payout_by_reference(
+        self,
+        *,
+        reference_id: str,
+    ) -> list[GatewayPayoutResult]:
+        batch_payout_id = f"mbatch_{reference_id}"
+        return [
+            GatewayPayoutResult(
+                payout_id=batch_payout_id,
+                reference_id=reference_id,
+                amount_paise=0,
+                currency=settings.PAYOUT_CURRENCY,
+                status="processing",
+                sanitized_response={
+                    "provider": "bank_transfer",
+                    "mode": "manual_batch",
+                    "payout_id": batch_payout_id,
+                    "reference_id": reference_id,
+                    "status": "processing",
+                },
+            )
+        ]
+
+
 def get_payout_gateway(settings_obj: Settings = settings) -> PayoutGateway:
     """Construct the configured `PayoutGateway` adapter from application `Settings`."""
     provider = (settings_obj.PAYOUT_PROVIDER or "disabled").strip().lower()
@@ -229,6 +312,8 @@ def get_payout_gateway(settings_obj: Settings = settings) -> PayoutGateway:
             app_env=settings_obj.APP_ENV,
             enabled=settings_obj.PAYOUT_FAKE_GATEWAY_ENABLED,
         )
+    if provider == "bank_transfer":
+        return ManualBankTransferPayoutGatewayAdapter()
     if provider == "disabled":
         raise RuntimeError(
             "Payout execution is disabled until a production payout provider is configured and approved."

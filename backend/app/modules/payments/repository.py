@@ -23,6 +23,7 @@ from app.modules.payments.models import (
     PaymentMethod,
     PaymentProvider,
     PaymentStatus,
+    PayoutProvider,
     PayoutStatus,
     Refund,
     RefundAttempt,
@@ -289,6 +290,63 @@ class PaymentRepository:
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
+    async def get_by_id_for_passenger(
+        self, payment_id: uuid.UUID, passenger_id: uuid.UUID
+    ) -> Payment | None:
+        """Fetch a `Payment` only when owned by `passenger_id`."""
+        stmt = (
+            select(Payment)
+            .where(Payment.id == payment_id, Payment.passenger_id == passenger_id)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def list_payments_paginated(
+        self,
+        *,
+        passenger_id: uuid.UUID | None = None,
+        status: PaymentStatus | None = None,
+        method: PaymentMethod | None = None,
+        provider: PaymentProvider | None = None,
+        trip_id: uuid.UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Payment], int]:
+        """List `Payment` rows with deterministic newest-first ordering and exact total count."""
+        conditions = []
+        if passenger_id is not None:
+            conditions.append(Payment.passenger_id == passenger_id)
+        if status is not None:
+            conditions.append(Payment.status == status)
+        if method is not None:
+            conditions.append(Payment.method == method)
+        if provider is not None:
+            conditions.append(Payment.provider == provider)
+        if trip_id is not None:
+            conditions.append(Payment.trip_id == trip_id)
+        if created_from is not None:
+            conditions.append(Payment.created_at >= created_from)
+        if created_to is not None:
+            conditions.append(Payment.created_at <= created_to)
+
+        count_stmt = select(func.count(Payment.id))
+        rows_stmt = select(Payment)
+        if conditions:
+            count_stmt = count_stmt.where(*conditions)
+            rows_stmt = rows_stmt.where(*conditions)
+
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+        rows_stmt = (
+            rows_stmt.order_by(Payment.created_at.desc(), Payment.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        rows = list((await self.session.execute(rows_stmt)).scalars().all())
+        return rows, total
+
 
 class EarningsRepository:
     """Data-access layer for `DriverBalance` and `DriverLedgerEntry` (append-only)."""
@@ -412,6 +470,24 @@ class EarningsRepository:
             .execution_options(populate_existing=True)
         )
         return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_ledger_entries_paginated(
+        self,
+        driver_profile_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[DriverLedgerEntry], int]:
+        """List `DriverLedgerEntry` rows with exact total count."""
+        cond = DriverLedgerEntry.driver_profile_id == driver_profile_id
+        total = int(
+            (await self.session.execute(select(func.count(DriverLedgerEntry.id)).where(cond)))
+            .scalar_one()
+        )
+        rows = await self.list_ledger_entries(
+            driver_profile_id, limit=limit, offset=offset
+        )
+        return rows, total
 
     async def list_all_ledger_entries_for_driver(
         self, driver_profile_id: uuid.UUID
@@ -593,9 +669,102 @@ class PayoutRepository:
         stmt = (
             select(DriverPayout)
             .where(DriverPayout.status == PayoutStatus.PENDING)
-            .order_by(DriverPayout.created_at.asc())
+            .order_by(DriverPayout.created_at.asc(), DriverPayout.id.asc())
             .limit(limit)
             .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_payouts_for_driver_with_total(
+        self,
+        driver_profile_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[DriverPayout], int]:
+        cond = DriverPayout.driver_profile_id == driver_profile_id
+        total = int(
+            (await self.session.execute(select(func.count(DriverPayout.id)).where(cond)))
+            .scalar_one()
+        )
+        rows = await self.list_payouts_for_driver_paginated(
+            driver_profile_id, limit=limit, offset=offset
+        )
+        return rows, total
+
+    async def list_pending_payouts_with_total(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[DriverPayout], int]:
+        cond = DriverPayout.status == PayoutStatus.PENDING
+        total = int(
+            (await self.session.execute(select(func.count(DriverPayout.id)).where(cond)))
+            .scalar_one()
+        )
+        rows = await self.list_pending_payouts(limit=limit, offset=offset)
+        return rows, total
+
+    async def list_admin_payouts_paginated(
+        self,
+        *,
+        status: PayoutStatus | None = None,
+        driver_profile_id: uuid.UUID | None = None,
+        provider: PayoutProvider | None = None,
+        manual_review_required: bool | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[DriverPayout], int]:
+        """Global Admin listing of `DriverPayout` rows with filters and exact total count."""
+        conditions = []
+        if status is not None:
+            conditions.append(DriverPayout.status == status)
+        if driver_profile_id is not None:
+            conditions.append(DriverPayout.driver_profile_id == driver_profile_id)
+        if provider is not None:
+            conditions.append(DriverPayout.provider == provider)
+        if manual_review_required is not None:
+            conditions.append(
+                DriverPayout.manual_review_required.is_(manual_review_required)
+            )
+        if created_from is not None:
+            conditions.append(DriverPayout.created_at >= created_from)
+        if created_to is not None:
+            conditions.append(DriverPayout.created_at <= created_to)
+
+        count_stmt = select(func.count(DriverPayout.id))
+        rows_stmt = select(DriverPayout)
+        if conditions:
+            count_stmt = count_stmt.where(*conditions)
+            rows_stmt = rows_stmt.where(*conditions)
+
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+        rows_stmt = (
+            rows_stmt.order_by(DriverPayout.created_at.desc(), DriverPayout.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        rows = list((await self.session.execute(rows_stmt)).scalars().all())
+        return rows, total
+
+    async def list_pending_bank_transfer_payouts(
+        self,
+        *,
+        payout_ids: list[uuid.UUID] | None = None,
+        limit: int = 50,
+    ) -> list[DriverPayout]:
+        """List `PENDING` `BANK_TRANSFER` payouts eligible for manual batch preparation."""
+        stmt = select(DriverPayout).where(
+            DriverPayout.status == PayoutStatus.PENDING,
+            DriverPayout.provider == PayoutProvider.BANK_TRANSFER,
+        )
+        if payout_ids:
+            stmt = stmt.where(DriverPayout.id.in_(payout_ids))
+        stmt = (
+            stmt.order_by(DriverPayout.created_at.asc(), DriverPayout.id.asc())
+            .limit(limit)
             .execution_options(populate_existing=True)
         )
         return list((await self.session.execute(stmt)).scalars().all())
@@ -738,12 +907,80 @@ class RefundRepository:
         stmt = (
             select(Refund)
             .where(Refund.payment_id == payment_id)
-            .order_by(Refund.created_at.desc())
+            .order_by(Refund.created_at.desc(), Refund.id.desc())
             .limit(limit)
             .offset(offset)
             .execution_options(populate_existing=True)
         )
         return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_for_payment_with_total(
+        self,
+        payment_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Refund], int]:
+        """List `Refund` records for `payment_id` with exact total count."""
+        cond = Refund.payment_id == payment_id
+        total = int(
+            (await self.session.execute(select(func.count(Refund.id)).where(cond)))
+            .scalar_one()
+        )
+        rows = await self.list_for_payment(payment_id, limit=limit, offset=offset)
+        return rows, total
+
+    async def list_refunds_paginated(
+        self,
+        *,
+        passenger_id: uuid.UUID | None = None,
+        status: RefundStatus | None = None,
+        method: PaymentMethod | None = None,
+        provider: PaymentProvider | None = None,
+        payment_id: uuid.UUID | None = None,
+        trip_id: uuid.UUID | None = None,
+        manual_review_required: bool | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Refund], int]:
+        """List `Refund` rows with deterministic newest-first ordering and exact total count."""
+        conditions = []
+        if passenger_id is not None:
+            conditions.append(Refund.passenger_id == passenger_id)
+        if status is not None:
+            conditions.append(Refund.status == status)
+        if method is not None:
+            conditions.append(Refund.method == method)
+        if provider is not None:
+            conditions.append(Refund.provider == provider)
+        if payment_id is not None:
+            conditions.append(Refund.payment_id == payment_id)
+        if trip_id is not None:
+            conditions.append(Refund.trip_id == trip_id)
+        if manual_review_required is not None:
+            conditions.append(Refund.manual_review_required.is_(manual_review_required))
+        if created_from is not None:
+            conditions.append(Refund.created_at >= created_from)
+        if created_to is not None:
+            conditions.append(Refund.created_at <= created_to)
+
+        count_stmt = select(func.count(Refund.id))
+        rows_stmt = select(Refund)
+        if conditions:
+            count_stmt = count_stmt.where(*conditions)
+            rows_stmt = rows_stmt.where(*conditions)
+
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+        rows_stmt = (
+            rows_stmt.order_by(Refund.created_at.desc(), Refund.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        rows = list((await self.session.execute(rows_stmt)).scalars().all())
+        return rows, total
 
     async def list_attempts_for_refund(
         self, refund_id: uuid.UUID

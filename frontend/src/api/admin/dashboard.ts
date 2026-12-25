@@ -1,4 +1,5 @@
 import { apiClient } from "@/api/client";
+import type { AdminPaginatedResponse } from "@/api/admin/operations";
 import type {
   AdminAuditLogListResponse,
   AdminDeliverySummaryStats,
@@ -49,11 +50,10 @@ export async function listAdminVehicles(params?: {
 export async function listAdminPendingPayouts(params?: {
   limit?: number;
   offset?: number;
-}): Promise<AdminPayoutRead[]> {
-  const response = await apiClient.get<AdminPayoutRead[]>(
-    "/admin/payouts/pending",
-    { params },
-  );
+}): Promise<AdminPaginatedResponse<AdminPayoutRead>> {
+  const response = await apiClient.get<
+    AdminPaginatedResponse<AdminPayoutRead>
+  >("/admin/payouts/pending", { params });
   return response.data;
 }
 
@@ -62,11 +62,10 @@ export async function listAdminReconciliationRuns(params?: {
   run_type?: string;
   limit?: number;
   offset?: number;
-}): Promise<FinancialReconciliationRunRead[]> {
-  const response = await apiClient.get<FinancialReconciliationRunRead[]>(
-    "/admin/reconciliation/runs",
-    { params },
-  );
+}): Promise<AdminPaginatedResponse<FinancialReconciliationRunRead>> {
+  const response = await apiClient.get<
+    AdminPaginatedResponse<FinancialReconciliationRunRead>
+  >("/admin/reconciliation/runs", { params });
   return response.data;
 }
 
@@ -75,11 +74,10 @@ export async function listAdminDiscrepancies(params?: {
   severity?: string;
   limit?: number;
   offset?: number;
-}): Promise<FinancialDiscrepancyRead[]> {
-  const response = await apiClient.get<FinancialDiscrepancyRead[]>(
-    "/admin/reconciliation/discrepancies",
-    { params },
-  );
+}): Promise<AdminPaginatedResponse<FinancialDiscrepancyRead>> {
+  const response = await apiClient.get<
+    AdminPaginatedResponse<FinancialDiscrepancyRead>
+  >("/admin/reconciliation/discrepancies", { params });
   return response.data;
 }
 

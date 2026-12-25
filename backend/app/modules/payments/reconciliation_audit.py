@@ -189,6 +189,10 @@ class FinancialReconciliationDetectionService:
                 pg_now=pg_now,
                 findings=findings,
                 summary=summary,
+                run_type=run_type,
+                triggered_by_user_id=triggered_by_user_id,
+                lookback_hours=eff_lookback,
+                batch_size=eff_batch,
             )
             await self.session.commit()
 
@@ -266,6 +270,10 @@ class FinancialReconciliationDetectionService:
         pg_now: datetime,
         findings: list[DetectedFinding],
         summary: dict[str, int],
+        run_type: ReconciliationRunType,
+        triggered_by_user_id: uuid.UUID | None,
+        lookback_hours: int,
+        batch_size: int,
     ) -> None:
         for finding in findings:
             upsert_stmt = (
@@ -341,6 +349,27 @@ class FinancialReconciliationDetectionService:
         run_row.status = ReconciliationRunStatus.COMPLETED
         run_row.completed_at = pg_now
         run_row.summary_counts = summary
+        if run_type == ReconciliationRunType.MANUAL and triggered_by_user_id is not None:
+            from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+            await record_financial_audit_log_in_tx(
+                self.session,
+                admin_user_id=triggered_by_user_id,
+                action="trigger_reconciliation_run",
+                entity_type="financial_reconciliation_run",
+                entity_id=run_id,
+                idempotency_key=f"recon_run:{run_id}",
+                reason="Admin triggered manual financial reconciliation detection run",
+                before_state={
+                    "status": ReconciliationRunStatus.RUNNING.value,
+                    "lookback_hours": lookback_hours,
+                    "batch_size": batch_size,
+                },
+                after_state={
+                    "status": ReconciliationRunStatus.COMPLETED.value,
+                    "summary_counts": summary,
+                },
+            )
 
     async def _collect_all_findings(
         self,
@@ -1008,6 +1037,7 @@ class FinancialReconciliationDetectionService:
                         CancellationCharge.settlement_status
                         == CancellationSettlementStatus.WAIVED,
                         CancellationCharge.fee_paise > 0,
+                        CancellationCharge.policy_snapshot["admin_waived"].astext.is_distinct_from("true"),
                     ),
                 ),
             )

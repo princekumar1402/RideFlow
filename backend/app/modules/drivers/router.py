@@ -13,7 +13,7 @@ Exposes `/api/v1/drivers` endpoints:
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +43,13 @@ from app.modules.drivers.service import (
     UnauthorizedDriverRoleError,
     VehicleEligibilityChecker,
 )
+from app.modules.dispatch.router import _raise_dispatch_http_error, get_dispatch_service
+from app.modules.dispatch.schemas import DriverOfferListResponse
+from app.modules.dispatch.service import DispatchError, DispatchService
+from app.modules.trips.models import TripStatus
+from app.modules.trips.router import _raise_trip_http_error, get_trip_service
+from app.modules.trips.schemas import TripListResponse, TripRead
+from app.modules.trips.service import TripError, TripService
 from app.modules.users.models import User, UserRole
 from app.modules.vehicles.service import DatabaseVehicleEligibilityChecker
 
@@ -369,3 +376,75 @@ async def update_driver_location(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+
+
+@router.get(
+    "/me/active-trip",
+    response_model=TripRead | None,
+    summary="Retrieve authenticated driver's active trip",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active driver account"},
+    },
+)
+async def get_driver_active_trip(
+    current_driver: User = Depends(require_driver),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripRead | None:
+    """Return the authenticated driver's active Trip (`created`, `accepted`, `in_progress`), or null."""
+    try:
+        return await trip_service.get_driver_active_trip(current_driver)
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/me/trips",
+    response_model=TripListResponse,
+    summary="List authenticated driver's trip history",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active driver account"},
+    },
+)
+async def list_driver_trips(
+    status_filter: TripStatus | None = Query(
+        default=None,
+        alias="status",
+        description="Optional filter by trip status.",
+    ),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_driver: User = Depends(require_driver),
+    trip_service: TripService = Depends(get_trip_service),
+) -> TripListResponse:
+    """List all trips assigned to the authenticated driver newest-first."""
+    try:
+        return await trip_service.list_driver_trips(
+            current_driver,
+            status_filter=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.get(
+    "/me/offers",
+    response_model=DriverOfferListResponse,
+    summary="List active unexpired dispatch offers for the authenticated driver",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active driver account"},
+    },
+)
+async def list_driver_offers(
+    current_driver: User = Depends(require_driver),
+    dispatch_service: DispatchService = Depends(get_dispatch_service),
+) -> DriverOfferListResponse:
+    """Return active, unexpired MATCHED offers assigned to the authenticated driver."""
+    try:
+        return await dispatch_service.list_driver_offers(current_driver)
+    except DispatchError as exc:
+        _raise_dispatch_http_error(exc)

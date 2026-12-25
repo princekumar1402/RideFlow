@@ -13,20 +13,33 @@ Exposes (mounted under `/api/v1/trips`):
 from datetime import datetime
 import uuid
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.rate_limit import rate_limit_webhook
 from app.database.session import get_db_session
-from app.modules.auth.dependencies import get_current_user, require_admin, require_driver
+from app.schemas.pagination import LimitParam, OffsetParam, PaginatedResponse
+from app.modules.auth.dependencies import (
+    get_current_user,
+    require_admin,
+    require_driver,
+    require_passenger,
+)
 from app.modules.fares.cancellation import CancellationChargeService
 from app.modules.payments.earnings import EarningsService
 from app.modules.payments.models import (
     DiscrepancyCode,
     DiscrepancySeverity,
     DiscrepancyStatus,
+    PaymentMethod,
+    PaymentProvider,
+    PaymentStatus,
+    PayoutProvider,
+    PayoutStatus,
     ReconciliationRunStatus,
     ReconciliationRunType,
+    RefundStatus,
 )
 from app.modules.payments.payouts import PayoutLeaseError, PayoutService
 from app.modules.payments.reconcile import (
@@ -42,7 +55,9 @@ from app.modules.payments.reconciliation_audit import (
 from app.modules.payments.refunds import RefundLeaseError, RefundService
 from app.modules.payments.schemas import (
     AdminLedgerAdjustmentRequest,
+    CancellationChargePayResponse,
     CancellationChargeRead,
+    CancellationChargeWaiveRequest,
     CashPaymentSettleRequest,
     CashRefundRequest,
     DetectedFindingRead,
@@ -56,6 +71,9 @@ from app.modules.payments.schemas import (
     FinancialDiscrepancyRead,
     FinancialReconciliationRunDetailRead,
     FinancialReconciliationRunRead,
+    ManualPayoutBatchPrepareRequest,
+    ManualPayoutBatchRead,
+    ManualPayoutSettleRequest,
     OnlinePaymentInitiateRequest,
     PaymentInitiateResponse,
     PaymentRead,
@@ -360,11 +378,13 @@ async def verify_online_payment(
     response_model=WebhookAckResponse,
     status_code=status.HTTP_200_OK,
     summary="Ingest and process signed Razorpay webhook events",
+    dependencies=[Depends(rate_limit_webhook)],
     responses={
         200: {"description": "Webhook event persisted and processed/ignored idempotently"},
         400: {"description": "Malformed webhook JSON body"},
         401: {"description": "Invalid or missing Razorpay webhook signature"},
         409: {"description": "Event ID payload hash conflict or expired processing lease"},
+        429: {"description": "Rate limit exceeded"},
     },
 )
 async def receive_razorpay_webhook(
@@ -418,7 +438,7 @@ async def receive_razorpay_webhook(
 )
 async def admin_reconcile_payment(
     payment_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     reconciliation_service: ReconciliationService = Depends(get_reconciliation_service),
 ) -> ReconciliationResultRead:
     """
@@ -426,7 +446,10 @@ async def admin_reconcile_payment(
     Restricted to `ADMIN` users.
     """
     try:
-        return await reconciliation_service.reconcile_payment(payment_id=payment_id)
+        return await reconciliation_service.reconcile_payment(
+            payment_id=payment_id,
+            actor_user_id=admin_user.id,
+        )
     except ReconciliationLeaseError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
@@ -450,7 +473,7 @@ async def admin_reconcile_payment(
 )
 async def admin_reconcile_refund(
     refund_id: uuid.UUID,
-    _admin: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     reconcile_service: RefundReconciliationService = Depends(
         get_refund_reconciliation_service
     ),
@@ -460,7 +483,10 @@ async def admin_reconcile_refund(
     Never triggers duplicate `create_refund` calls.
     """
     try:
-        return await reconcile_service.reconcile_refund(refund_id=refund_id)
+        return await reconcile_service.reconcile_refund(
+            refund_id=refund_id,
+            actor_user_id=admin_user.id,
+        )
     except RefundLeaseError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
@@ -514,7 +540,7 @@ async def create_online_refund(
 
 @refunds_router.get(
     "/payments/{payment_id}/refunds",
-    response_model=list[RefundRead],
+    response_model=PaginatedResponse[RefundRead],
     status_code=status.HTTP_200_OK,
     summary="List refunds for a Payment",
     responses={
@@ -525,11 +551,11 @@ async def create_online_refund(
 )
 async def list_payment_refunds(
     payment_id: uuid.UUID,
-    limit: int = 50,
-    offset: int = 0,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
     current_user: User = Depends(get_current_user),
     refund_service: RefundService = Depends(get_refund_service),
-) -> list[RefundRead]:
+) -> PaginatedResponse[RefundRead]:
     try:
         return await refund_service.list_payment_refunds(
             current_user=current_user,
@@ -629,6 +655,78 @@ async def get_trip_cancellation_charge(
         _raise_payment_http_error(exc)
 
 
+@router.post(
+    "/{trip_id}/cancellation-charge/pay",
+    response_model=CancellationChargePayResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Initiate online payment to settle a pending Trip cancellation charge",
+    responses={
+        200: {"description": "Idempotent replay of existing cancellation charge payment"},
+        201: {"description": "Cancellation charge payment order initiated"},
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Only the owning passenger can pay this cancellation charge"},
+        404: {"description": "Trip or cancellation charge not found"},
+        409: {"description": "Charge already settled/waived or duplicate payment attempt"},
+        422: {"description": "Invalid Idempotency-Key header"},
+        502: {"description": "Payment gateway rejected order creation"},
+        504: {"description": "Payment gateway outcome uncertain"},
+    },
+)
+async def pay_trip_cancellation_charge(
+    trip_id: uuid.UUID,
+    response: Response,
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    current_passenger: User = Depends(require_passenger),
+    payment_service: PaymentService = Depends(get_payment_service),
+) -> CancellationChargePayResponse:
+    try:
+        pay_res, created = await payment_service.initiate_cancellation_charge_payment(
+            current_user=current_passenger,
+            trip_id=trip_id,
+            idempotency_key=idempotency_key,
+        )
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        return pay_res
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.post(
+    "/trips/{trip_id}/cancellation-charge/waive",
+    response_model=CancellationChargeRead,
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only waiver of a pending Trip cancellation charge",
+    responses={
+        200: {"description": "Cancellation charge waived or idempotent replay"},
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Trip or cancellation charge not found"},
+        409: {"description": "Charge already settled/waived, active payment exists, or Idempotency-Key mismatch"},
+        422: {"description": "Invalid waiver reason or Idempotency-Key"},
+    },
+)
+async def admin_waive_trip_cancellation_charge(
+    trip_id: uuid.UUID,
+    payload: CancellationChargeWaiveRequest,
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    admin_user: User = Depends(require_admin),
+    charge_service: CancellationChargeService = Depends(
+        get_cancellation_charge_service
+    ),
+) -> CancellationChargeRead:
+    try:
+        charge, _created = await charge_service.admin_waive_cancellation_charge(
+            current_user=admin_user,
+            trip_id=trip_id,
+            idempotency_key=idempotency_key,
+            payload=payload,
+        )
+        return charge
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
 @driver_earnings_router.get(
     "/me/earnings/summary",
     response_model=DriverEarningsSummaryRead,
@@ -652,7 +750,7 @@ async def get_my_earnings_summary(
 
 @driver_earnings_router.get(
     "/me/earnings/ledger",
-    response_model=list[DriverLedgerEntryRead],
+    response_model=PaginatedResponse[DriverLedgerEntryRead],
     status_code=status.HTTP_200_OK,
     summary="List authenticated driver's immutable earnings ledger entries",
     responses={
@@ -662,11 +760,11 @@ async def get_my_earnings_summary(
     },
 )
 async def list_my_earnings_ledger(
-    limit: int = 50,
-    offset: int = 0,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
     current_driver: User = Depends(require_driver),
     earnings_service: EarningsService = Depends(get_earnings_service),
-) -> list[DriverLedgerEntryRead]:
+) -> PaginatedResponse[DriverLedgerEntryRead]:
     try:
         return await earnings_service.list_driver_ledger(
             current_user=current_driver,
@@ -850,7 +948,7 @@ async def request_my_payout(
 
 @driver_earnings_router.get(
     "/me/payouts",
-    response_model=list[DriverPayoutRead],
+    response_model=PaginatedResponse[DriverPayoutRead],
     status_code=status.HTTP_200_OK,
     summary="List payouts for the authenticated driver",
     responses={
@@ -860,11 +958,11 @@ async def request_my_payout(
     },
 )
 async def list_my_payouts(
-    limit: int = 50,
-    offset: int = 0,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
     current_driver: User = Depends(require_driver),
     payout_service: PayoutService = Depends(get_payout_service),
-) -> list[DriverPayoutRead]:
+) -> PaginatedResponse[DriverPayoutRead]:
     try:
         return await payout_service.list_driver_payouts(
             current_user=current_driver,
@@ -958,7 +1056,7 @@ async def admin_verify_payout_method(
 
 @admin_payment_router.get(
     "/payouts/pending",
-    response_model=list[DriverPayoutRead],
+    response_model=PaginatedResponse[DriverPayoutRead],
     status_code=status.HTTP_200_OK,
     summary="Admin-only listing of pending driver payouts awaiting approval",
     responses={
@@ -967,11 +1065,11 @@ async def admin_verify_payout_method(
     },
 )
 async def admin_list_pending_payouts(
-    limit: int = 50,
-    offset: int = 0,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
     admin_user: User = Depends(require_admin),
     payout_service: PayoutService = Depends(get_payout_service),
-) -> list[DriverPayoutRead]:
+) -> PaginatedResponse[DriverPayoutRead]:
     try:
         return await payout_service.admin_list_pending_payouts(
             current_user=admin_user,
@@ -1082,13 +1180,16 @@ async def admin_cancel_payout(
 )
 async def admin_reconcile_payout(
     payout_id: uuid.UUID,
-    _admin_user: User = Depends(require_admin),
+    admin_user: User = Depends(require_admin),
     reconcile_service: PayoutReconciliationService = Depends(
         get_payout_reconciliation_service
     ),
 ) -> PayoutReconcileResultRead:
     try:
-        return await reconcile_service.reconcile_payout(payout_id=payout_id)
+        return await reconcile_service.reconcile_payout(
+            payout_id=payout_id,
+            actor_user_id=admin_user.id,
+        )
     except (PayoutLeaseError, ReconciliationLeaseError) as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1164,7 +1265,7 @@ async def admin_trigger_reconciliation_run(
 
 @admin_payment_router.get(
     "/reconciliation/runs",
-    response_model=list[FinancialReconciliationRunRead],
+    response_model=PaginatedResponse[FinancialReconciliationRunRead],
     status_code=status.HTTP_200_OK,
     summary="List paginated financial reconciliation run history",
     responses={
@@ -1177,13 +1278,13 @@ async def admin_list_reconciliation_runs(
     run_type: ReconciliationRunType | None = None,
     started_from: datetime | None = None,
     started_to: datetime | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
     admin_user: User = Depends(require_admin),
     admin_service: FinancialReconciliationAdminService = Depends(
         get_reconciliation_admin_service
     ),
-) -> list[FinancialReconciliationRunRead]:
+) -> PaginatedResponse[FinancialReconciliationRunRead]:
     try:
         return await admin_service.list_runs(
             current_user=admin_user,
@@ -1226,7 +1327,7 @@ async def admin_get_reconciliation_run(
 
 @admin_payment_router.get(
     "/reconciliation/discrepancies",
-    response_model=list[FinancialDiscrepancyRead],
+    response_model=PaginatedResponse[FinancialDiscrepancyRead],
     status_code=status.HTTP_200_OK,
     summary="List and filter detected financial discrepancies",
     responses={
@@ -1239,13 +1340,13 @@ async def admin_list_discrepancies(
     severity: DiscrepancySeverity | None = None,
     discrepancy_code: DiscrepancyCode | None = None,
     entity_type: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
     admin_user: User = Depends(require_admin),
     admin_service: FinancialReconciliationAdminService = Depends(
         get_reconciliation_admin_service
     ),
-) -> list[FinancialDiscrepancyRead]:
+) -> PaginatedResponse[FinancialDiscrepancyRead]:
     try:
         return await admin_service.list_discrepancies(
             current_user=admin_user,
@@ -1323,12 +1424,13 @@ async def admin_resolve_discrepancy(
 
 @admin_payment_router.get(
     "/reconciliation/audit-logs",
-    response_model=list[FinancialAuditLogRead],
+    response_model=PaginatedResponse[FinancialAuditLogRead],
     status_code=status.HTTP_200_OK,
     summary="List append-only administrative financial audit logs",
     responses={
         401: {"description": "Missing or invalid access token"},
         403: {"description": "Admin role required"},
+        422: {"description": "Invalid date range or pagination parameters"},
     },
 )
 async def admin_list_financial_audit_logs(
@@ -1336,13 +1438,15 @@ async def admin_list_financial_audit_logs(
     entity_type: str | None = None,
     entity_id: str | None = None,
     admin_user_id: uuid.UUID | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
     admin_user: User = Depends(require_admin),
     admin_service: FinancialReconciliationAdminService = Depends(
         get_reconciliation_admin_service
     ),
-) -> list[FinancialAuditLogRead]:
+) -> PaginatedResponse[FinancialAuditLogRead]:
     try:
         return await admin_service.list_audit_logs(
             current_user=admin_user,
@@ -1350,6 +1454,364 @@ async def admin_list_financial_audit_logs(
             entity_type=entity_type,
             entity_id=entity_id,
             admin_user_id=admin_user_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@refunds_router.get(
+    "/payments",
+    response_model=PaginatedResponse[PaymentRead],
+    status_code=status.HTTP_200_OK,
+    summary="List authenticated passenger's payment history",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Passenger role required"},
+    },
+)
+async def list_my_payments(
+    payment_status: PaymentStatus | None = Query(default=None, alias="status"),
+    method: PaymentMethod | None = None,
+    trip_id: uuid.UUID | None = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    current_passenger: User = Depends(require_passenger),
+    payment_service: PaymentService = Depends(get_payment_service),
+) -> PaginatedResponse[PaymentRead]:
+    try:
+        return await payment_service.list_passenger_payments(
+            current_user=current_passenger,
+            status=payment_status,
+            method=method,
+            trip_id=trip_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@refunds_router.get(
+    "/payments/{payment_id}",
+    response_model=PaymentRead,
+    status_code=status.HTTP_200_OK,
+    summary="Direct payment lookup by ID (owning passenger or ADMIN)",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not authorized to inspect payments by ID"},
+        404: {"description": "Payment not found"},
+    },
+)
+async def get_payment_by_id(
+    payment_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    payment_service: PaymentService = Depends(get_payment_service),
+) -> PaymentRead:
+    try:
+        return await payment_service.get_payment_by_id(
+            current_user=current_user,
+            payment_id=payment_id,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@refunds_router.get(
+    "/refunds",
+    response_model=PaginatedResponse[RefundRead],
+    status_code=status.HTTP_200_OK,
+    summary="List authenticated passenger's refund history",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Passenger role required"},
+    },
+)
+async def list_my_refunds(
+    refund_status: RefundStatus | None = Query(default=None, alias="status"),
+    payment_id: uuid.UUID | None = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    current_passenger: User = Depends(require_passenger),
+    refund_service: RefundService = Depends(get_refund_service),
+) -> PaginatedResponse[RefundRead]:
+    try:
+        return await refund_service.list_passenger_refunds(
+            current_user=current_passenger,
+            status=refund_status,
+            payment_id=payment_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/payments",
+    response_model=PaginatedResponse[PaymentRead],
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only global listing of payments with filters and pagination",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+    },
+)
+async def admin_list_payments(
+    payment_status: PaymentStatus | None = Query(default=None, alias="status"),
+    method: PaymentMethod | None = None,
+    provider: PaymentProvider | None = None,
+    trip_id: uuid.UUID | None = None,
+    passenger_id: uuid.UUID | None = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    admin_user: User = Depends(require_admin),
+    payment_service: PaymentService = Depends(get_payment_service),
+) -> PaginatedResponse[PaymentRead]:
+    try:
+        return await payment_service.admin_list_payments(
+            current_user=admin_user,
+            status=payment_status,
+            method=method,
+            provider=provider,
+            trip_id=trip_id,
+            passenger_id=passenger_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/refunds",
+    response_model=PaginatedResponse[RefundRead],
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only global listing of refunds with filters and pagination",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+    },
+)
+async def admin_list_refunds(
+    refund_status: RefundStatus | None = Query(default=None, alias="status"),
+    method: PaymentMethod | None = None,
+    provider: PaymentProvider | None = None,
+    payment_id: uuid.UUID | None = None,
+    trip_id: uuid.UUID | None = None,
+    passenger_id: uuid.UUID | None = None,
+    manual_review_required: bool | None = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    admin_user: User = Depends(require_admin),
+    refund_service: RefundService = Depends(get_refund_service),
+) -> PaginatedResponse[RefundRead]:
+    try:
+        return await refund_service.admin_list_refunds(
+            current_user=admin_user,
+            status=refund_status,
+            method=method,
+            provider=provider,
+            payment_id=payment_id,
+            trip_id=trip_id,
+            passenger_id=passenger_id,
+            manual_review_required=manual_review_required,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/payouts",
+    response_model=PaginatedResponse[DriverPayoutRead],
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only historical listing of all driver payouts (`API-032`)",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+    },
+)
+async def admin_list_payouts(
+    payout_status: PayoutStatus | None = Query(default=None, alias="status"),
+    driver_profile_id: uuid.UUID | None = None,
+    provider: PayoutProvider | None = None,
+    manual_review_required: bool | None = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    admin_user: User = Depends(require_admin),
+    payout_service: PayoutService = Depends(get_payout_service),
+) -> PaginatedResponse[DriverPayoutRead]:
+    try:
+        return await payout_service.admin_list_payouts(
+            current_user=admin_user,
+            status=payout_status,
+            driver_profile_id=driver_profile_id,
+            provider=provider,
+            manual_review_required=manual_review_required,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.post(
+    "/payouts/batches/prepare",
+    response_model=ManualPayoutBatchRead,
+    status_code=status.HTTP_200_OK,
+    summary="Prepare a manual bank-transfer payout batch without moving real money",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        409: {"description": "Manual bank-transfer provider not enabled or payout conflict"},
+        422: {"description": "Invalid Idempotency-Key or payload"},
+    },
+)
+async def admin_prepare_manual_payout_batch(
+    payload: ManualPayoutBatchPrepareRequest | None = Body(default=None),
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    admin_user: User = Depends(require_admin),
+    payout_service: PayoutService = Depends(get_payout_service),
+) -> ManualPayoutBatchRead:
+    try:
+        return await payout_service.admin_prepare_manual_payout_batch(
+            current_user=admin_user,
+            idempotency_key=idempotency_key,
+            payload=payload or ManualPayoutBatchPrepareRequest(),
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.post(
+    "/payouts/{payout_id}/settle-manual",
+    response_model=DriverPayoutRead,
+    status_code=status.HTTP_200_OK,
+    summary="Record final bank-batch settlement outcome (`paid`, `failed`, or `reversed`)",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Payout not found"},
+        409: {"description": "Invalid payout state, provider mismatch, or Idempotency-Key conflict"},
+        422: {"description": "Invalid reason, missing bank_reference, or Idempotency-Key"},
+    },
+)
+async def admin_settle_manual_payout(
+    payout_id: uuid.UUID,
+    payload: ManualPayoutSettleRequest,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    admin_user: User = Depends(require_admin),
+    payout_service: PayoutService = Depends(get_payout_service),
+) -> DriverPayoutRead:
+    try:
+        settled, _created = await payout_service.admin_settle_manual_payout(
+            current_user=admin_user,
+            payout_id=payout_id,
+            idempotency_key=idempotency_key,
+            payload=payload,
+        )
+        return settled
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/drivers/{driver_profile_id}/payout-methods",
+    response_model=list[DriverPayoutMethodRead],
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only masked listing of a driver's payout methods (`API-011`)",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Driver profile not found"},
+    },
+)
+async def admin_list_driver_payout_methods(
+    driver_profile_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    payout_service: PayoutService = Depends(get_payout_service),
+) -> list[DriverPayoutMethodRead]:
+    try:
+        return await payout_service.admin_list_driver_payout_methods(
+            current_user=admin_user,
+            driver_profile_id=driver_profile_id,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/drivers/{driver_profile_id}/earnings",
+    response_model=DriverEarningsSummaryRead,
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only read of a driver's earnings and balance summary (`API-012`)",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Driver profile not found"},
+    },
+)
+async def admin_get_driver_earnings(
+    driver_profile_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    earnings_service: EarningsService = Depends(get_earnings_service),
+) -> DriverEarningsSummaryRead:
+    try:
+        return await earnings_service.admin_get_driver_summary(
+            current_user=admin_user,
+            driver_profile_id=driver_profile_id,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/drivers/{driver_profile_id}/ledger",
+    response_model=PaginatedResponse[DriverLedgerEntryRead],
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only paginated read of a driver's ledger entries (`API-012`)",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Driver profile not found"},
+    },
+)
+async def admin_list_driver_ledger(
+    driver_profile_id: uuid.UUID,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    admin_user: User = Depends(require_admin),
+    earnings_service: EarningsService = Depends(get_earnings_service),
+) -> PaginatedResponse[DriverLedgerEntryRead]:
+    try:
+        return await earnings_service.admin_list_driver_ledger(
+            current_user=admin_user,
+            driver_profile_id=driver_profile_id,
             limit=limit,
             offset=offset,
         )

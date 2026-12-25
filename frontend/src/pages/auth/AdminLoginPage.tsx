@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Info, Mail, ShieldAlert, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Mail, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useForm } from "react-hook-form";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { AdminAccessDeniedError, useAuth } from "@/auth/AuthContext";
 import { resolvePostAuthDestination } from "@/auth/RouteGuards";
 import { AuthShell } from "@/components/auth/AuthShell";
@@ -16,10 +16,17 @@ import {
 } from "@/lib/validation";
 
 export function AdminLoginPage() {
-  const { loginAdmin } = useAuth();
+  const { loginAdmin, reloginNotice } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const [serverError, setServerError] = useState<string | null>(null);
+  const routeNotice =
+    reloginNotice ??
+    (location.state as { notice?: string } | null | undefined)?.notice ??
+    (searchParams.get("passwordChanged") === "1"
+      ? "Password updated successfully. Please sign in with your new password."
+      : undefined);
 
   const {
     register,
@@ -63,6 +70,16 @@ export function AdminLoginPage() {
       title="Operations Console Sign In"
       subtitle="Sign in with your RideFlow administrator account to manage drivers, vehicles, payouts, and reconciliation."
     >
+      {routeNotice ? (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded border border-success/30 bg-success-container p-gutter-md text-body-sm text-success-on-container"
+        >
+          <CheckCircle2 className="mt-0.5 h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+          <span>{routeNotice}</span>
+        </div>
+      ) : null}
+
       {serverError ? (
         <div
           role="alert"
@@ -154,19 +171,19 @@ export function AdminLoginPage() {
         </Button>
       </form>
 
-      <div className="flex items-start gap-2 rounded border border-border bg-surface-subtle p-3">
-        <Info
-          className="mt-0.5 h-4 w-4 shrink-0 text-surface-on-subtle"
-          aria-hidden="true"
-        />
-        <p className="text-body-sm text-surface-on-subtle">
-          Authenticates via{" "}
-          <span className="font-mono text-mono-sm">POST /api/v1/auth/login</span>{" "}
-          and verifies{" "}
-          <span className="font-mono text-mono-sm">GET /api/v1/users/me</span>{" "}
-          role. Self-service admin password reset requires future backend
-          support.
-        </p>
+      <div className="flex items-center justify-between text-body-sm">
+        <Link
+          to="/forgot-password"
+          className="text-label-sm text-primary hover:text-primary-hover"
+        >
+          Forgot password?
+        </Link>
+        <Link
+          to="/verify-email"
+          className="text-label-sm text-secondary-text hover:text-foreground"
+        >
+          Verify email
+        </Link>
       </div>
 
       <footer className="flex items-center justify-between border-t border-border pt-gutter-sm text-body-sm">

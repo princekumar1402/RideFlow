@@ -55,6 +55,7 @@ from app.modules.payments.service import (
 from app.modules.trips.models import TripStatus
 from app.modules.trips.repository import TripRepository
 from app.modules.users.models import User, UserRole
+from app.schemas.pagination import PaginatedResponse
 from app.modules.users.repository import UserRepository
 
 logger = logging.getLogger(__name__)
@@ -450,6 +451,16 @@ class EarningsService:
             if existing is not None:
                 return DriverLedgerEntryRead.model_validate(existing), False
 
+            balance_before = await self.earnings_repo.get_or_create_balance_for_update(
+                driver_profile.id,
+                currency=settings.PAYOUT_CURRENCY,
+            )
+            before_state = {
+                "available_balance_paise": balance_before.available_balance_paise,
+                "lifetime_earned_paise": balance_before.lifetime_earned_paise,
+                "currency": balance_before.currency,
+            }
+
             entry = DriverLedgerEntry(
                 driver_profile_id=driver_profile.id,
                 entry_type=LedgerEntryType.ADMIN_ADJUSTMENT,
@@ -469,7 +480,52 @@ class EarningsService:
                 entry=entry,
                 is_earning_entry=True,
             )
+            if created:
+                from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+                await record_financial_audit_log_in_tx(
+                    self.session,
+                    admin_user_id=current_user.id,
+                    action="admin_adjust_balance",
+                    entity_type="driver_balance",
+                    entity_id=driver_profile.id,
+                    idempotency_key=scoped_key,
+                    reason=payload.reason,
+                    before_state=before_state,
+                    after_state={
+                        "ledger_entry_id": str(persisted.id),
+                        "amount_paise": payload.amount_paise,
+                        "available_balance_paise": balance_before.available_balance_paise,
+                        "lifetime_earned_paise": balance_before.lifetime_earned_paise,
+                    },
+                )
             return DriverLedgerEntryRead.model_validate(persisted), created
+
+    async def _build_summary_for_driver_profile(
+        self, driver_profile_id: uuid.UUID
+    ) -> DriverEarningsSummaryRead:
+        bal = await self.earnings_repo.get_balance(driver_profile_id)
+        if bal is None:
+            return DriverEarningsSummaryRead(
+                driver_profile_id=driver_profile_id,
+                currency=settings.PAYOUT_CURRENCY,
+                lifetime_earned_paise=0,
+                pending_earnings_paise=0,
+                available_balance_paise=0,
+                reserved_payout_paise=0,
+                settled_payout_paise=0,
+                deficit_paise=0,
+            )
+        return DriverEarningsSummaryRead(
+            driver_profile_id=driver_profile_id,
+            currency=bal.currency,
+            lifetime_earned_paise=bal.lifetime_earned_paise,
+            pending_earnings_paise=bal.pending_earnings_paise,
+            available_balance_paise=bal.available_balance_paise,
+            reserved_payout_paise=bal.reserved_payout_paise,
+            settled_payout_paise=bal.settled_payout_paise,
+            deficit_paise=max(0, -bal.available_balance_paise),
+        )
 
     async def get_driver_summary(
         self, *, current_user: User
@@ -482,28 +538,47 @@ class EarningsService:
         driver_profile = await self.driver_repo.get_by_user_id(current_user.id)
         if driver_profile is None:
             raise PaymentNotFoundError("Driver profile not found.")
+        return await self._build_summary_for_driver_profile(driver_profile.id)
 
-        bal = await self.earnings_repo.get_balance(driver_profile.id)
-        if bal is None:
-            return DriverEarningsSummaryRead(
-                driver_profile_id=driver_profile.id,
-                currency=settings.PAYOUT_CURRENCY,
-                lifetime_earned_paise=0,
-                pending_earnings_paise=0,
-                available_balance_paise=0,
-                reserved_payout_paise=0,
-                settled_payout_paise=0,
-                deficit_paise=0,
+    async def admin_get_driver_summary(
+        self, *, current_user: User, driver_profile_id: uuid.UUID
+    ) -> DriverEarningsSummaryRead:
+        """Admin-only read of a driver's earnings and balance summary (`API-012`)."""
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        driver_profile = await self.driver_repo.get_by_id(driver_profile_id)
+        if driver_profile is None:
+            raise PaymentNotFoundError(
+                f"Driver profile '{driver_profile_id}' not found."
             )
-        return DriverEarningsSummaryRead(
-            driver_profile_id=driver_profile.id,
-            currency=bal.currency,
-            lifetime_earned_paise=bal.lifetime_earned_paise,
-            pending_earnings_paise=bal.pending_earnings_paise,
-            available_balance_paise=bal.available_balance_paise,
-            reserved_payout_paise=bal.reserved_payout_paise,
-            settled_payout_paise=bal.settled_payout_paise,
-            deficit_paise=max(0, -bal.available_balance_paise),
+        return await self._build_summary_for_driver_profile(driver_profile.id)
+
+    async def admin_list_driver_ledger(
+        self,
+        *,
+        current_user: User,
+        driver_profile_id: uuid.UUID,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> PaginatedResponse[DriverLedgerEntryRead]:
+        """Admin-only paginated read of a driver's immutable ledger (`API-012`)."""
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        driver_profile = await self.driver_repo.get_by_id(driver_profile_id)
+        if driver_profile is None:
+            raise PaymentNotFoundError(
+                f"Driver profile '{driver_profile_id}' not found."
+            )
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.earnings_repo.list_ledger_entries_paginated(
+            driver_profile.id, limit=bounded_limit, offset=bounded_offset
+        )
+        return PaginatedResponse[DriverLedgerEntryRead](
+            items=[DriverLedgerEntryRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
         )
 
     async def list_driver_ledger(
@@ -512,7 +587,7 @@ class EarningsService:
         current_user: User,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[DriverLedgerEntryRead]:
+    ) -> PaginatedResponse[DriverLedgerEntryRead]:
         """Return paginated immutable ledger entries for the authenticated driver."""
         if current_user.role != UserRole.DRIVER:
             raise UnauthorizedPaymentAccessError(
@@ -524,10 +599,15 @@ class EarningsService:
 
         bounded_limit = max(1, min(limit, 100))
         bounded_offset = max(0, offset)
-        rows = await self.earnings_repo.list_ledger_entries(
+        rows, total = await self.earnings_repo.list_ledger_entries_paginated(
             driver_profile.id, limit=bounded_limit, offset=bounded_offset
         )
-        return [DriverLedgerEntryRead.model_validate(r) for r in rows]
+        return PaginatedResponse[DriverLedgerEntryRead](
+            items=[DriverLedgerEntryRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
 
     async def reconcile_driver_balance(
         self, *, driver_profile_id: uuid.UUID

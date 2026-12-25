@@ -8,6 +8,7 @@ Exposes:
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.rate_limit import rate_limit_fare_estimate
 from app.database.session import get_db_session
 from app.modules.auth.dependencies import require_role
 from app.modules.fares.schemas import FareEstimateRequest, FareQuoteRead
@@ -34,10 +35,12 @@ def get_fare_service(
     response_model=FareQuoteRead,
     status_code=status.HTTP_201_CREATED,
     summary="Calculate and persist a pre-booking informational fare estimate",
+    dependencies=[Depends(rate_limit_fare_estimate)],
     responses={
         401: {"description": "Missing or invalid access token"},
         403: {"description": "Only passengers or admins can request a fare estimate"},
         422: {"description": "Invalid coordinates, ride type, or distance bounds"},
+        429: {"description": "Rate limit exceeded"},
     },
 )
 async def estimate_fare(

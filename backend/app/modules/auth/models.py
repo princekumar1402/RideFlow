@@ -8,10 +8,11 @@ Defines:
 """
 
 from datetime import datetime
+import enum
 from typing import TYPE_CHECKING
 import uuid
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -19,6 +20,13 @@ from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from app.modules.users.models import User
+
+
+class AuthTokenPurpose(str, enum.Enum):
+    """Supported single-use authentication action token purposes."""
+
+    PASSWORD_RESET = "password_reset"
+    EMAIL_VERIFICATION = "email_verification"
 
 
 class RefreshToken(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -110,4 +118,77 @@ class RefreshToken(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         return (
             f"<RefreshToken id={self.id} user_id={self.user_id} "
             f"family_id={self.family_id} status={status}>"
+        )
+
+
+class AuthActionToken(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """
+    Single-use, hashed action token for password reset and email verification.
+
+    Stores only the 64-char SHA-256 hex digest of the opaque 384-bit token.
+    """
+
+    __tablename__ = "auth_action_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        comment="Owner user ID; cascades on user deletion",
+    )
+    purpose: Mapped[AuthTokenPurpose] = mapped_column(
+        Enum(
+            AuthTokenPurpose,
+            name="auth_token_purpose",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+        ),
+        nullable=False,
+        comment="Token purpose: password_reset or email_verification",
+    )
+    token_hash: Mapped[str] = mapped_column(
+        String(64),
+        unique=True,
+        index=True,
+        nullable=False,
+        comment="SHA-256 hex digest of the opaque action token",
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+        comment="UTC expiration timestamp for the token",
+    )
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        comment="UTC timestamp when token was consumed; NULL means unused",
+    )
+
+    user: Mapped["User"] = relationship(
+        "User",
+        back_populates="action_tokens",
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "token_hash ~ '^[0-9a-f]{64}$'",
+            name="auth_action_token_hash_sha256_hex",
+        ),
+        Index(
+            "ix_auth_action_tokens_user_purpose_used",
+            "user_id",
+            "purpose",
+            "used_at",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        # Never expose token_hash in logs or repr
+        state = "used" if self.used_at is not None else "unused"
+        return (
+            f"<AuthActionToken id={self.id} user_id={self.user_id} "
+            f"purpose={self.purpose.value} state={state}>"
         )

@@ -16,6 +16,8 @@ import {
   usePassengerProfileQuery,
   useRideRequestsQuery,
 } from "@/hooks/passenger";
+import { useActiveRideQuery } from "@/hooks/passenger/usePassengerRides";
+import { useActivePassengerTripQuery } from "@/hooks/passenger/usePassengerTrips";
 import { BENGALURU_LOCATION_PRESETS } from "@/lib/passengerPresets";
 import { extractApiErrorMessage } from "@/lib/validation";
 
@@ -36,10 +38,8 @@ export function PassengerHomePage() {
   const navigate = useNavigate();
 
   const profileQuery = usePassengerProfileQuery(Boolean(user));
-  const activeRidesQuery = useRideRequestsQuery(
-    { status: "requested", limit: 1, offset: 0 },
-    Boolean(user)
-  );
+  const activeRidesQuery = useActiveRideQuery(Boolean(user));
+  const activeTripQuery = useActivePassengerTripQuery(Boolean(user));
   const recentRidesQuery = useRideRequestsQuery(
     { limit: 5, offset: 0 },
     Boolean(user)
@@ -47,7 +47,8 @@ export function PassengerHomePage() {
   const cancelRideMutation = useCancelRideMutation();
 
   const profile = profileQuery.data;
-  const activeRide = activeRidesQuery.data?.items?.[0] ?? null;
+  const activeRide = activeRidesQuery.data ?? null;
+  const activeTrip = activeTripQuery.data ?? null;
   const recentRides = recentRidesQuery.data?.items ?? [];
 
   const displayName = profile?.full_name || user?.email || "Passenger";
@@ -118,19 +119,19 @@ export function PassengerHomePage() {
             )}
           </CardHeader>
           <CardContent className="pt-gutter-md">
-            {activeRidesQuery.isLoading ? (
+            {activeRidesQuery.isLoading || activeTripQuery.isLoading ? (
               <div
                 aria-busy="true"
                 className="h-24 animate-pulse rounded bg-surface-subtle"
               />
-            ) : activeRidesQuery.isError ? (
+            ) : activeRidesQuery.isError && activeTripQuery.isError ? (
               <div
                 role="alert"
                 className="flex items-center justify-between gap-2 rounded bg-danger-container p-3 text-body-sm text-danger-on-container"
               >
                 <span>
                   {extractApiErrorMessage(
-                    activeRidesQuery.error,
+                    activeRidesQuery.error ?? activeTripQuery.error,
                     "Unable to check active ride status."
                   )}
                 </span>
@@ -140,16 +141,56 @@ export function PassengerHomePage() {
                   variant="secondary"
                   onClick={() => {
                     void activeRidesQuery.refetch();
+                    void activeTripQuery.refetch();
                   }}
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   <span>Retry</span>
                 </Button>
               </div>
+            ) : activeTrip ? (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-mono-sm text-secondary-text">
+                    TRIP {activeTrip.id}
+                  </span>
+                  <StatusBadge status={activeTrip.status} />
+                </div>
+                <div className="grid grid-cols-1 gap-2 rounded border border-border bg-surface-subtle/50 p-3 text-body-sm sm:grid-cols-2">
+                  <div>
+                    <span className="text-label-sm text-secondary-text">
+                      Pickup
+                    </span>
+                    <p className="text-foreground">
+                      {activeTrip.pickup_address ?? "Pickup location"}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-label-sm text-secondary-text">
+                      Destination
+                    </span>
+                    <p className="text-foreground">
+                      {activeTrip.dropoff_address ?? "Dropoff location"}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    to={`/passenger/trips/${activeTrip.id}`}
+                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded bg-primary px-3.5 text-label-sm text-primary-foreground hover:bg-primary-hover"
+                  >
+                    <Navigation className="h-4 w-4" aria-hidden="true" />
+                    <span>Track Active Trip</span>
+                  </Link>
+                </div>
+              </div>
             ) : activeRide ? (
               <div className="flex flex-col gap-3">
-                <div className="font-mono text-mono-sm text-secondary-text">
-                  RIDE {activeRide.id}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-mono-sm text-secondary-text">
+                    RIDE {activeRide.id}
+                  </span>
+                  <StatusBadge status={activeRide.trip_status ?? activeRide.dispatch_status ?? activeRide.status} />
                 </div>
                 <div className="grid grid-cols-1 gap-2 rounded border border-border bg-surface-subtle/50 p-3 text-body-sm sm:grid-cols-2">
                   <div>
@@ -169,30 +210,40 @@ export function PassengerHomePage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Link
-                    to={`/passenger/rides/${activeRide.id}/finding`}
+                    to={
+                      activeRide.trip_id
+                        ? `/passenger/trips/${activeRide.trip_id}`
+                        : `/passenger/rides/${activeRide.id}/finding`
+                    }
                     className="inline-flex h-9 items-center justify-center gap-1.5 rounded bg-primary px-3.5 text-label-sm text-primary-foreground hover:bg-primary-hover"
                   >
                     <Navigation className="h-4 w-4" aria-hidden="true" />
-                    <span>View Dispatch Status</span>
+                    <span>
+                      {activeRide.trip_id
+                        ? "Track Active Trip"
+                        : "View Dispatch Status"}
+                    </span>
                   </Link>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="danger"
-                    disabled={cancelRideMutation.isPending}
-                    onClick={() => {
-                      cancelRideMutation.mutate({
-                        rideId: activeRide.id,
-                        payload: {
-                          cancellation_reason: "Cancelled from dashboard",
-                        },
-                      });
-                    }}
-                  >
-                    {cancelRideMutation.isPending
-                      ? "Cancelling..."
-                      : "Cancel Request"}
-                  </Button>
+                  {activeRide.status === "requested" ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      disabled={cancelRideMutation.isPending}
+                      onClick={() => {
+                        cancelRideMutation.mutate({
+                          rideId: activeRide.id,
+                          payload: {
+                            cancellation_reason: "Cancelled from dashboard",
+                          },
+                        });
+                      }}
+                    >
+                      {cancelRideMutation.isPending
+                        ? "Cancelling..."
+                        : "Cancel Request"}
+                    </Button>
+                  ) : null}
                 </div>
                 {cancelRideMutation.isError ? (
                   <div

@@ -20,6 +20,7 @@ from app.modules.dispatch.schemas import DispatchCreateRequest, DispatchRead
 from app.modules.dispatch.service import DispatchError, DispatchService
 from app.modules.rides.models import RideRequestStatus
 from app.modules.rides.schemas import (
+    RideActiveRead,
     RideCancelRequest,
     RideRequestCreate,
     RideRequestListResponse,
@@ -27,13 +28,17 @@ from app.modules.rides.schemas import (
 )
 from app.modules.rides.service import (
     ActiveRideAlreadyExistsError,
+    FareQuoteConflictError,
+    FareQuoteNotFoundError,
     InactiveRideAccountError,
+    InvalidFareQuoteError,
     InvalidRideStateTransitionError,
     PassengerProfilePrerequisiteError,
     RideDistanceValidationError,
     RideError,
     RideRequestNotFoundError,
     RideService,
+    UnauthorizedFareQuoteError,
     UnauthorizedRideRoleError,
 )
 from app.modules.users.models import User
@@ -49,11 +54,18 @@ def get_ride_service(
 
 
 def _raise_ride_http_error(exc: RideError) -> None:
-    if isinstance(exc, (UnauthorizedRideRoleError, InactiveRideAccountError)):
+    if isinstance(
+        exc,
+        (
+            UnauthorizedRideRoleError,
+            InactiveRideAccountError,
+            UnauthorizedFareQuoteError,
+        ),
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
         ) from exc
-    if isinstance(exc, RideRequestNotFoundError):
+    if isinstance(exc, (RideRequestNotFoundError, FareQuoteNotFoundError)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
@@ -63,12 +75,13 @@ def _raise_ride_http_error(exc: RideError) -> None:
             PassengerProfilePrerequisiteError,
             ActiveRideAlreadyExistsError,
             InvalidRideStateTransitionError,
+            FareQuoteConflictError,
         ),
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
-    if isinstance(exc, RideDistanceValidationError):
+    if isinstance(exc, (RideDistanceValidationError, InvalidFareQuoteError)):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
@@ -129,6 +142,26 @@ async def list_ride_requests(
             limit=limit,
             offset=offset,
         )
+    except RideError as exc:
+        _raise_ride_http_error(exc)
+
+
+@router.get(
+    "/active",
+    response_model=RideActiveRead | None,
+    summary="Retrieve authenticated passenger's active ride request",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active passenger account"},
+    },
+)
+async def get_active_ride_request(
+    current_passenger: User = Depends(require_passenger),
+    ride_service: RideService = Depends(get_ride_service),
+) -> RideActiveRead | None:
+    """Return the passenger's current non-terminal ride with linked dispatch/trip IDs, or null."""
+    try:
+        return await ride_service.get_active_ride(current_passenger)
     except RideError as exc:
         _raise_ride_http_error(exc)
 

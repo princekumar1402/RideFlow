@@ -1,11 +1,38 @@
 import { apiClient } from "@/api/client";
-import type { DriverTripRead } from "@/types/driver";
+import type {
+  DriverTripListResponse,
+  DriverTripRead,
+  DriverTripStatus,
+} from "@/types/driver";
 import type {
   CancellationChargeRead,
   PaymentRead,
   TripDriverLocationRead,
   TripFareRead,
 } from "@/types/passenger";
+
+export interface ListDriverTripsParams {
+  status?: DriverTripStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export async function getDriverActiveTrip(): Promise<DriverTripRead | null> {
+  const response = await apiClient.get<DriverTripRead | null>(
+    "/drivers/me/active-trip",
+  );
+  return response.data;
+}
+
+export async function listDriverTrips(
+  params: ListDriverTripsParams = {},
+): Promise<DriverTripListResponse> {
+  const response = await apiClient.get<DriverTripListResponse>(
+    "/drivers/me/trips",
+    { params },
+  );
+  return response.data;
+}
 
 export async function getDriverTrip(tripId: string): Promise<DriverTripRead> {
   const response = await apiClient.get<DriverTripRead>(`/trips/${tripId}`);

@@ -2,11 +2,12 @@ import { useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Car,
   CheckCircle2,
   Info,
-  ShieldAlert,
   ShieldCheck,
+  Wallet,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +20,13 @@ import {
   useRejectAdminDriverMutation,
   useSuspendAdminDriverMutation,
 } from "@/hooks/admin";
+import {
+  useAdminDriverEarningsQuery,
+  useAdminDriverLedgerQuery,
+  useAdminDriverPayoutMethodsQuery,
+} from "@/hooks/admin/useAdminPayouts";
 import { adminReasonSchema } from "@/lib/adminValidation";
+import { formatInrFromPaise } from "@/lib/currency";
 import { extractApiErrorMessage } from "@/lib/validation";
 
 type PendingDriverAction = "approve" | "reject" | "suspend" | "reinstate" | null;
@@ -61,8 +68,23 @@ export function AdminDriverDetailPage() {
   const [validationError, setValidationError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [ledgerOffset, setLedgerOffset] = useState(0);
+  const LEDGER_PAGE_SIZE = 10;
 
   const detailQuery = useAdminDriverDetailQuery(driverId, Boolean(driverId));
+  const driverEarningsQuery = useAdminDriverEarningsQuery(
+    driverId,
+    Boolean(driverId),
+  );
+  const driverPayoutMethodsQuery = useAdminDriverPayoutMethodsQuery(
+    driverId,
+    Boolean(driverId),
+  );
+  const driverLedgerQuery = useAdminDriverLedgerQuery(
+    driverId,
+    { limit: LEDGER_PAGE_SIZE, offset: ledgerOffset },
+    Boolean(driverId),
+  );
   const approveMutation = useApproveAdminDriverMutation(driverId);
   const rejectMutation = useRejectAdminDriverMutation(driverId);
   const suspendMutation = useSuspendAdminDriverMutation(driverId);
@@ -457,16 +479,204 @@ export function AdminDriverDetailPage() {
                     </div>
                   ))
                 )}
+              </CardContent>
+            </Card>
+          </div>
 
-                <div className="rounded border border-border bg-surface-subtle/50 p-3 text-xs text-secondary-text">
-                  <div className="flex items-center gap-1.5 font-medium text-foreground">
-                    <ShieldAlert className="h-3.5 w-3.5 text-primary" aria-hidden={true} />
-                    Payout Account Read Unavailable
-                  </div>
-                  <p className="mt-1">
-                    Admin listing of a driver&apos;s payout methods is not exposed by the backend.
+          {/* Driver Financial Inspection (Earnings, Masked Payout Methods & Ledger) */}
+          <div className="grid gap-6 lg:grid-cols-12">
+            <Card className="lg:col-span-5">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Wallet className="h-5 w-5 text-primary" aria-hidden={true} />
+                  Earnings &amp; Masked Payout Methods
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4 text-body-sm">
+                {driverEarningsQuery.isLoading ? (
+                  <p className="text-secondary-text">Loading earnings summary...</p>
+                ) : driverEarningsQuery.isError ? (
+                  <p role="alert" className="text-danger">
+                    {extractApiErrorMessage(
+                      driverEarningsQuery.error,
+                      "Unable to load driver earnings.",
+                    )}
                   </p>
+                ) : driverEarningsQuery.data ? (
+                  <dl className="grid grid-cols-2 gap-3 rounded border border-border bg-surface-subtle p-3">
+                    <div>
+                      <dt className="text-xs text-secondary-text">Available</dt>
+                      <dd className="font-semibold tabular-nums text-foreground">
+                        {formatInrFromPaise(
+                          driverEarningsQuery.data.available_balance_paise,
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-secondary-text">Reserved</dt>
+                      <dd className="font-semibold tabular-nums text-foreground">
+                        {formatInrFromPaise(
+                          driverEarningsQuery.data.reserved_payout_paise,
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-secondary-text">Settled</dt>
+                      <dd className="tabular-nums text-foreground">
+                        {formatInrFromPaise(
+                          driverEarningsQuery.data.settled_payout_paise,
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-secondary-text">Lifetime Earned</dt>
+                      <dd className="tabular-nums text-foreground">
+                        {formatInrFromPaise(
+                          driverEarningsQuery.data.lifetime_earned_paise,
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                ) : null}
+
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-secondary-text">
+                    Payout Methods (Masked)
+                  </h3>
+                  {driverPayoutMethodsQuery.isLoading ? (
+                    <p className="text-secondary-text">Loading payout methods...</p>
+                  ) : driverPayoutMethodsQuery.isError ? (
+                    <p role="alert" className="text-danger">
+                      {extractApiErrorMessage(
+                        driverPayoutMethodsQuery.error,
+                        "Unable to load payout methods.",
+                      )}
+                    </p>
+                  ) : (driverPayoutMethodsQuery.data?.length ?? 0) === 0 ? (
+                    <p className="text-secondary-text">
+                      No payout methods registered for this driver.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {driverPayoutMethodsQuery.data!.map((method) => (
+                        <div
+                          key={method.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-border p-3"
+                        >
+                          <div>
+                            <div className="font-mono text-xs font-medium text-foreground">
+                              {method.masked_account}
+                            </div>
+                            <div className="text-xs text-secondary-text">
+                              {method.account_holder_name} · {method.method_type}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {method.is_primary ? (
+                              <Badge variant="primary">Primary</Badge>
+                            ) : null}
+                            <Badge variant="neutral">
+                              {method.verification_status}
+                            </Badge>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-7">
+              <CardHeader>
+                <CardTitle>Driver Earnings Ledger</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4 text-body-sm">
+                {driverLedgerQuery.isLoading ? (
+                  <p className="text-secondary-text">Loading ledger entries...</p>
+                ) : driverLedgerQuery.isError ? (
+                  <p role="alert" className="text-danger">
+                    {extractApiErrorMessage(
+                      driverLedgerQuery.error,
+                      "Unable to load driver ledger.",
+                    )}
+                  </p>
+                ) : (driverLedgerQuery.data?.items.length ?? 0) === 0 &&
+                  ledgerOffset === 0 ? (
+                  <p className="text-secondary-text">
+                    No ledger entries recorded for this driver.
+                  </p>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-border uppercase tracking-wider text-secondary-text">
+                            <th className="py-2 pr-3 font-semibold">Date</th>
+                            <th className="py-2 pr-3 font-semibold">Type</th>
+                            <th className="py-2 pr-3 font-semibold">Description</th>
+                            <th className="py-2 text-right font-semibold">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {driverLedgerQuery.data!.items.map((entry) => (
+                            <tr key={entry.id}>
+                              <td className="whitespace-nowrap py-2 pr-3 text-secondary-text">
+                                {formatDateTime(entry.created_at)}
+                              </td>
+                              <td className="whitespace-nowrap py-2 pr-3 font-mono text-foreground">
+                                {entry.entry_type}
+                              </td>
+                              <td className="py-2 pr-3 text-secondary-text">
+                                {entry.description}
+                              </td>
+                              <td className="whitespace-nowrap py-2 text-right font-semibold tabular-nums text-foreground">
+                                {entry.amount_paise >= 0 ? "+" : ""}
+                                {formatInrFromPaise(entry.amount_paise)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="flex items-center justify-between border-t border-border pt-3">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={ledgerOffset === 0}
+                        onClick={() =>
+                          setLedgerOffset((prev) =>
+                            Math.max(0, prev - LEDGER_PAGE_SIZE),
+                          )
+                        }
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden={true} />
+                        Previous
+                      </Button>
+                      <span className="text-xs text-secondary-text">
+                        Showing {driverLedgerQuery.data!.items.length} of{" "}
+                        {driverLedgerQuery.data!.total}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={
+                          ledgerOffset + driverLedgerQuery.data!.items.length >=
+                          driverLedgerQuery.data!.total
+                        }
+                        onClick={() =>
+                          setLedgerOffset((prev) => prev + LEDGER_PAGE_SIZE)
+                        }
+                      >
+                        Next
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden={true} />
+                      </Button>
+                    </div>
+                  </>
+                )}
               </CardContent>
             </Card>
           </div>

@@ -18,6 +18,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { useDriverProfileQuery, useDriverVehiclesQuery } from "@/hooks/driver";
+import { useDriverActiveTripQuery } from "@/hooks/driver/useDriverTrips";
 import {
   useNotificationWs,
   useUnreadNotificationCountQuery,
@@ -88,6 +89,7 @@ export function DriverLayout() {
     unreadPollInterval,
   );
 
+  const { data: activeTrip } = useDriverActiveTripQuery(Boolean(user));
   const unreadCount = unreadData?.unread_count ?? 0;
   const displayName = profile?.full_name || user?.email || "Driver";
   const initials = getUserInitials(displayName);
@@ -103,7 +105,11 @@ export function DriverLayout() {
     { label: "Vehicles", to: "/driver/vehicles", icon: Car },
     { label: "Availability", icon: ToggleLeft },
     { label: "Ride Offers", icon: Zap },
-    { label: "Active Trip", icon: Navigation },
+    {
+      label: "Active Trip",
+      to: activeTrip?.id ? `/driver/trips/${activeTrip.id}` : undefined,
+      icon: Navigation,
+    },
     { label: "Trip History", to: "/driver/trips", icon: Navigation },
     { label: "Earnings", to: "/driver/earnings", icon: ReceiptText },
     { label: "Payouts", to: "/driver/payouts", icon: CreditCard },

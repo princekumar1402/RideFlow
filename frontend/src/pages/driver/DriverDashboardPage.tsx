@@ -27,6 +27,7 @@ import {
   useDriverVehiclesQuery,
   useUpdateDriverAvailabilityMutation,
 } from "@/hooks/driver";
+import { useDriverActiveTripQuery } from "@/hooks/driver/useDriverTrips";
 import type { UseNotificationWsResult } from "@/hooks/passenger/useNotificationWs";
 import { formatInrFromPaise } from "@/lib/currency";
 import { extractApiErrorMessage } from "@/lib/validation";
@@ -178,6 +179,8 @@ export function DriverDashboardPage() {
     enabled: Boolean(profile),
     isWsConnected: notificationWs?.connectionStatus === "connected",
   });
+  const activeTripQuery = useDriverActiveTripQuery(Boolean(profile));
+  const activeTrip = activeTripQuery.data ?? null;
 
   const primaryVehicle = vehiclesData?.items.find((v) => v.is_primary);
   const displayName = profile?.full_name || user?.email || "Driver";
@@ -215,6 +218,10 @@ export function DriverDashboardPage() {
     if (accepted) {
       navigate(`/driver/trips/${accepted.id}`);
     }
+  };
+
+  const handleDeclineOffer = async (dispatchId: string) => {
+    await offersState.declineOffer(dispatchId);
   };
 
   const canAttemptOnline = Boolean(
@@ -499,7 +506,7 @@ export function DriverDashboardPage() {
               <div className="flex items-start gap-2 rounded border border-border bg-surface-subtle/60 px-3 py-2 text-body-sm text-secondary-text">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                 <span>
-                  Offers are discovered from dispatch notifications. Pickup/drop-off addresses, fare estimate, and passenger contact are not returned by GET /dispatch/{"{id}"}.
+                  Offers are loaded from GET /drivers/me/offers. Passenger phone numbers remain masked until in-app contact is added.
                 </span>
               </div>
 
@@ -510,6 +517,43 @@ export function DriverDashboardPage() {
                 >
                   <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>{offersState.acceptError}</span>
+                </div>
+              ) : null}
+
+              {offersState.declineError ? (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded border border-danger/30 bg-danger-container px-3 py-2 text-body-sm text-danger-on-container"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{offersState.declineError}</span>
+                </div>
+              ) : null}
+
+              {activeTrip ? (
+                <div
+                  role="status"
+                  className="flex flex-col justify-between gap-3 rounded border border-primary/30 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center"
+                >
+                  <div className="space-y-0.5 text-body-sm">
+                    <div className="flex items-center gap-2">
+                      <span className="text-label-lg text-foreground">
+                        Active Trip in Progress
+                      </span>
+                      <Badge variant="primary">{activeTrip.status}</Badge>
+                    </div>
+                    <p className="text-secondary-text">
+                      {activeTrip.pickup_address ?? "Pickup"} →{" "}
+                      {activeTrip.dropoff_address ?? "Dropoff"}
+                    </p>
+                  </div>
+                  <Link
+                    to={`/driver/trips/${activeTrip.id}`}
+                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded bg-primary px-3.5 text-label-sm text-primary-foreground hover:bg-primary-hover"
+                  >
+                    <Navigation className="h-4 w-4" aria-hidden="true" />
+                    <span>Open Active Trip</span>
+                  </Link>
                 </div>
               ) : null}
 
@@ -558,6 +602,11 @@ export function DriverDashboardPage() {
                     const isMatched = d?.status === "matched";
                     const isAcceptingThis =
                       offersState.acceptingDispatchId === offer.dispatchId;
+                    const isDecliningThis =
+                      offersState.decliningDispatchId === offer.dispatchId;
+                    const isMutatingOffer =
+                      offersState.acceptingDispatchId !== null ||
+                      offersState.decliningDispatchId !== null;
 
                     return (
                       <div
@@ -572,6 +621,13 @@ export function DriverDashboardPage() {
                             {d ? (
                               <Badge variant={dispatchBadgeVariant(d.status)}>
                                 {d.status}
+                              </Badge>
+                            ) : null}
+                            {offer.isExpired ? (
+                              <Badge variant="danger">Expired</Badge>
+                            ) : offer.secondsRemaining !== null ? (
+                              <Badge variant="warning">
+                                Expires in {offer.secondsRemaining}s
                               </Badge>
                             ) : null}
                           </div>
@@ -590,26 +646,38 @@ export function DriverDashboardPage() {
                           <div className="grid grid-cols-1 gap-2 text-body-sm sm:grid-cols-3">
                             <div>
                               <span className="block text-secondary-text">
-                                Ride Request ID
-                              </span>
-                              <span className="font-mono text-foreground">
-                                {d.ride_request_id}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="block text-secondary-text">
-                                Candidate Distance
+                                Pickup &amp; Dropoff
                               </span>
                               <span className="text-foreground">
-                                {formatDistanceMeters(d.candidate_distance)}
+                                {d.pickup_address ?? "Pickup"} →{" "}
+                                {d.dropoff_address ?? "Dropoff"}
+                              </span>
+                              {d.passenger_name ? (
+                                <span className="block text-xs text-secondary-text">
+                                  Passenger: {d.passenger_name}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div>
+                              <span className="block text-secondary-text">
+                                Distance &amp; Ride Type
+                              </span>
+                              <span className="text-foreground">
+                                {formatDistanceMeters(
+                                  d.estimated_distance_meters ??
+                                    d.candidate_distance,
+                                )}
+                                {d.ride_type ? ` • ${d.ride_type}` : ""}
                               </span>
                             </div>
                             <div>
                               <span className="block text-secondary-text">
-                                Route & Fare Details
+                                Estimated Fare
                               </span>
-                              <span className="text-secondary-text">
-                                Unavailable (not in dispatch API)
+                              <span className="font-medium text-foreground">
+                                {d.estimated_fare_paise != null
+                                  ? formatInrFromPaise(d.estimated_fare_paise)
+                                  : "Fare pending"}
                               </span>
                             </div>
                           </div>
@@ -620,8 +688,7 @@ export function DriverDashboardPage() {
                             type="button"
                             size="sm"
                             disabled={
-                              !isMatched ||
-                              offersState.acceptingDispatchId !== null
+                              !isMatched || offer.isExpired || isMutatingOffer
                             }
                             onClick={() => {
                               void handleAcceptOffer(offer.dispatchId);
@@ -633,12 +700,12 @@ export function DriverDashboardPage() {
                             type="button"
                             size="sm"
                             variant="secondary"
-                            title="Hides this offer locally without declining on the server"
-                            onClick={() =>
-                              offersState.dismissOfferLocally(offer.dispatchId)
-                            }
+                            disabled={isMutatingOffer}
+                            onClick={() => {
+                              void handleDeclineOffer(offer.dispatchId);
+                            }}
                           >
-                            Dismiss (Local Only)
+                            {isDecliningThis ? "Declining..." : "Decline Offer"}
                           </Button>
                         </div>
                       </div>

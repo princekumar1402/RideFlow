@@ -127,9 +127,10 @@ export function DriverPayoutsPage() {
   });
 
   const activeMethods = (methodsQuery.data ?? []).filter((m) => m.is_active);
-  const payouts = payoutsQuery.data ?? [];
+  const payouts = payoutsQuery.data?.items ?? [];
+  const totalPayouts = payoutsQuery.data?.total ?? 0;
   const hasPrev = offset > 0;
-  const hasNext = payouts.length === PAGE_SIZE;
+  const hasNext = offset + payouts.length < totalPayouts;
 
   const handleRequestPayout = payoutForm.handleSubmit(async (values) => {
     setPayoutSuccessMessage(null);

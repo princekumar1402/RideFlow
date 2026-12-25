@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { AlertCircle, Info, ShieldAlert } from "lucide-react";
+import { AlertCircle, ShieldAlert } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
+import { AccountSecurityCard } from "@/components/auth/AccountSecurityCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -136,12 +137,11 @@ export function DriverProfilePage() {
             </CardContent>
           </Card>
 
-          <div className="flex items-start gap-2 rounded border border-border bg-surface-subtle p-4 text-body-sm text-secondary-text">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-            <span>
-              Password change and password reset endpoints are not implemented in the current backend API.
-            </span>
-          </div>
+          <AccountSecurityCard
+            email={user?.email}
+            emailVerifiedAt={user?.email_verified_at}
+            loginPath="/login"
+          />
 
           <Card className="border-danger/40">
             <CardHeader>

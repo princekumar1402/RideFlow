@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   Banknote,
   CheckCircle2,
-  Info,
   Navigation,
   ShieldAlert,
   Wifi,
@@ -364,20 +363,62 @@ export function DriverActiveTripPage() {
                     {formatTimestamp(trip.completed_at)}
                   </span>
                 </div>
+                {trip.passenger_name ? (
+                  <div>
+                    <span className="block text-secondary-text">Passenger</span>
+                    <span className="text-foreground">{trip.passenger_name}</span>
+                  </div>
+                ) : null}
+                {trip.ride_type ? (
+                  <div>
+                    <span className="block text-secondary-text">Ride Type</span>
+                    <span className="capitalize text-foreground">
+                      {trip.ride_type}
+                    </span>
+                  </div>
+                ) : null}
+                {trip.estimated_fare_paise != null ? (
+                  <div>
+                    <span className="block text-secondary-text">
+                      Estimated Fare
+                    </span>
+                    <span className="text-foreground">
+                      {formatInrFromPaise(trip.estimated_fare_paise)}
+                    </span>
+                  </div>
+                ) : null}
+                {trip.final_fare_paise != null ? (
+                  <div>
+                    <span className="block text-secondary-text">Final Fare</span>
+                    <span className="text-foreground">
+                      {formatInrFromPaise(trip.final_fare_paise)}
+                    </span>
+                  </div>
+                ) : null}
               </div>
+
+              {trip.pickup_address || trip.dropoff_address ? (
+                <div className="grid grid-cols-1 gap-3 rounded border border-border bg-surface-subtle/50 p-3 text-body-sm sm:grid-cols-2">
+                  <div>
+                    <span className="block text-secondary-text">Pickup</span>
+                    <span className="text-foreground">
+                      {trip.pickup_address ?? "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-secondary-text">Dropoff</span>
+                    <span className="text-foreground">
+                      {trip.dropoff_address ?? "—"}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
 
               {trip.cancellation_reason ? (
                 <p className="text-body-sm text-danger">
                   Cancellation reason: {trip.cancellation_reason}
                 </p>
               ) : null}
-
-              <div className="flex items-start gap-2 rounded border border-border bg-surface-subtle/60 px-3 py-2 text-body-sm text-secondary-text">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-                <span>
-                  Pickup/drop-off addresses and passenger contact details are not returned by GET /trips/{"{trip_id}"}.
-                </span>
-              </div>
 
               {canStart || canComplete || canCancel ? (
                 <div className="flex flex-col gap-3 border-t border-border pt-4">

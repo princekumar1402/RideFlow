@@ -134,7 +134,16 @@ export function BookRidePage() {
     submittingRef.current = true;
     setSubmitError(null);
     try {
-      const ride = await createRideMutation.mutateAsync(values);
+      const validFareQuoteId =
+        fareQuery.data &&
+        fareQuery.data.ride_type === values.ride_type &&
+        Date.parse(fareQuery.data.expires_at) > Date.now()
+          ? fareQuery.data.id
+          : undefined;
+      const ride = await createRideMutation.mutateAsync({
+        ...values,
+        ...(validFareQuoteId ? { fare_quote_id: validFareQuoteId } : {}),
+      });
       navigate(`/passenger/rides/${ride.id}/finding`, { replace: true });
     } catch (error) {
       submittingRef.current = false;

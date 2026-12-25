@@ -16,11 +16,13 @@ Enforces:
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.schemas.pagination import PaginatedResponse
 
 from app.modules.drivers.repository import DriverRepository
 from app.modules.fares.models import TripFare
@@ -130,24 +132,40 @@ class FinancialReconciliationAdminService:
         started_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[FinancialReconciliationRunRead]:
+    ) -> PaginatedResponse[FinancialReconciliationRunRead]:
         self._require_admin(current_user)
         lim, off = self._bound_pagination(limit, offset)
-        stmt = select(FinancialReconciliationRun)
+        conditions = []
         if status is not None:
-            stmt = stmt.where(FinancialReconciliationRun.status == status)
+            conditions.append(FinancialReconciliationRun.status == status)
         if run_type is not None:
-            stmt = stmt.where(FinancialReconciliationRun.run_type == run_type)
+            conditions.append(FinancialReconciliationRun.run_type == run_type)
         if started_from is not None:
-            stmt = stmt.where(FinancialReconciliationRun.started_at >= started_from)
+            conditions.append(FinancialReconciliationRun.started_at >= started_from)
         if started_to is not None:
-            stmt = stmt.where(FinancialReconciliationRun.started_at <= started_to)
-        stmt = stmt.order_by(
-            FinancialReconciliationRun.started_at.desc(),
-            FinancialReconciliationRun.id.desc(),
-        ).limit(lim).offset(off)
+            conditions.append(FinancialReconciliationRun.started_at <= started_to)
+
+        count_stmt = select(func.count(FinancialReconciliationRun.id))
+        stmt = select(FinancialReconciliationRun)
+        if conditions:
+            count_stmt = count_stmt.where(*conditions)
+            stmt = stmt.where(*conditions)
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+        stmt = (
+            stmt.order_by(
+                FinancialReconciliationRun.started_at.desc(),
+                FinancialReconciliationRun.id.desc(),
+            )
+            .limit(lim)
+            .offset(off)
+        )
         rows = (await self.session.execute(stmt)).scalars().all()
-        return [FinancialReconciliationRunRead.model_validate(r) for r in rows]
+        return PaginatedResponse[FinancialReconciliationRunRead](
+            items=[FinancialReconciliationRunRead.model_validate(r) for r in rows],
+            total=total,
+            limit=lim,
+            offset=off,
+        )
 
     async def get_run_detail(
         self, *, current_user: User, run_id: uuid.UUID
@@ -182,24 +200,40 @@ class FinancialReconciliationAdminService:
         entity_type: str | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[FinancialDiscrepancyRead]:
+    ) -> PaginatedResponse[FinancialDiscrepancyRead]:
         self._require_admin(current_user)
         lim, off = self._bound_pagination(limit, offset)
-        stmt = select(FinancialDiscrepancy)
+        conditions = []
         if status is not None:
-            stmt = stmt.where(FinancialDiscrepancy.status == status)
+            conditions.append(FinancialDiscrepancy.status == status)
         if severity is not None:
-            stmt = stmt.where(FinancialDiscrepancy.severity == severity)
+            conditions.append(FinancialDiscrepancy.severity == severity)
         if discrepancy_code is not None:
-            stmt = stmt.where(FinancialDiscrepancy.discrepancy_code == discrepancy_code)
+            conditions.append(FinancialDiscrepancy.discrepancy_code == discrepancy_code)
         if entity_type is not None:
-            stmt = stmt.where(FinancialDiscrepancy.entity_type == entity_type)
-        stmt = stmt.order_by(
-            FinancialDiscrepancy.created_at.desc(),
-            FinancialDiscrepancy.id.desc(),
-        ).limit(lim).offset(off)
+            conditions.append(FinancialDiscrepancy.entity_type == entity_type)
+
+        count_stmt = select(func.count(FinancialDiscrepancy.id))
+        stmt = select(FinancialDiscrepancy)
+        if conditions:
+            count_stmt = count_stmt.where(*conditions)
+            stmt = stmt.where(*conditions)
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+        stmt = (
+            stmt.order_by(
+                FinancialDiscrepancy.created_at.desc(),
+                FinancialDiscrepancy.id.desc(),
+            )
+            .limit(lim)
+            .offset(off)
+        )
         rows = (await self.session.execute(stmt)).scalars().all()
-        return [FinancialDiscrepancyRead.model_validate(r) for r in rows]
+        return PaginatedResponse[FinancialDiscrepancyRead](
+            items=[FinancialDiscrepancyRead.model_validate(r) for r in rows],
+            total=total,
+            limit=lim,
+            offset=off,
+        )
 
     async def get_discrepancy_detail(
         self, *, current_user: User, discrepancy_id: uuid.UUID
@@ -225,6 +259,14 @@ class FinancialReconciliationAdminService:
             ],
         )
 
+    @staticmethod
+    def _normalize_utc(dt: datetime | None) -> datetime | None:
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
     async def list_audit_logs(
         self,
         *,
@@ -233,26 +275,54 @@ class FinancialReconciliationAdminService:
         entity_type: str | None = None,
         entity_id: str | None = None,
         admin_user_id: uuid.UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[FinancialAuditLogRead]:
+    ) -> PaginatedResponse[FinancialAuditLogRead]:
         self._require_admin(current_user)
+        norm_from = self._normalize_utc(created_from)
+        norm_to = self._normalize_utc(created_to)
+        if norm_from is not None and norm_to is not None and norm_from > norm_to:
+            raise PaymentValidationError(
+                "created_from must be less than or equal to created_to."
+            )
         lim, off = self._bound_pagination(limit, offset)
-        stmt = select(FinancialAuditLog)
+        conditions = []
         if action is not None:
-            stmt = stmt.where(FinancialAuditLog.action == action)
+            conditions.append(FinancialAuditLog.action == action)
         if entity_type is not None:
-            stmt = stmt.where(FinancialAuditLog.entity_type == entity_type)
+            conditions.append(FinancialAuditLog.entity_type == entity_type)
         if entity_id is not None:
-            stmt = stmt.where(FinancialAuditLog.entity_id == entity_id)
+            conditions.append(FinancialAuditLog.entity_id == entity_id)
         if admin_user_id is not None:
-            stmt = stmt.where(FinancialAuditLog.admin_user_id == admin_user_id)
-        stmt = stmt.order_by(
-            FinancialAuditLog.created_at.desc(),
-            FinancialAuditLog.id.desc(),
-        ).limit(lim).offset(off)
+            conditions.append(FinancialAuditLog.admin_user_id == admin_user_id)
+        if norm_from is not None:
+            conditions.append(FinancialAuditLog.created_at >= norm_from)
+        if norm_to is not None:
+            conditions.append(FinancialAuditLog.created_at <= norm_to)
+
+        count_stmt = select(func.count(FinancialAuditLog.id))
+        stmt = select(FinancialAuditLog)
+        if conditions:
+            count_stmt = count_stmt.where(*conditions)
+            stmt = stmt.where(*conditions)
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+        stmt = (
+            stmt.order_by(
+                FinancialAuditLog.created_at.desc(),
+                FinancialAuditLog.id.desc(),
+            )
+            .limit(lim)
+            .offset(off)
+        )
         rows = (await self.session.execute(stmt)).scalars().all()
-        return [FinancialAuditLogRead.model_validate(r) for r in rows]
+        return PaginatedResponse[FinancialAuditLogRead](
+            items=[FinancialAuditLogRead.model_validate(r) for r in rows],
+            total=total,
+            limit=lim,
+            offset=off,
+        )
 
     # ------------------------------------------------------------------
     # Safe Discrepancy Resolution & Atomic Audit Logging
@@ -732,12 +802,17 @@ class FinancialReconciliationAdminService:
             elif disc.entity_type == "cancellation_charge":
                 ch = domain_ctx.get("cancellation_charge")
                 if isinstance(ch, CancellationCharge):
+                    is_admin_waived = bool(
+                        isinstance(ch.policy_snapshot, dict)
+                        and ch.policy_snapshot.get("admin_waived") is True
+                    )
                     broken = (
                         ch.settlement_status == CancellationSettlementStatus.SETTLED
                         and ch.payment_id is None
                     ) or (
                         ch.settlement_status == CancellationSettlementStatus.WAIVED
                         and ch.fee_paise > 0
+                        and not is_admin_waived
                     )
                     return broken, "CancellationCharge settlement state is still inconsistent."
             return False, ""

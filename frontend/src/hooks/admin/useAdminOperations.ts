@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  adminListPayments,
+  adminListRefunds,
   getAdminDispatchById,
   getAdminDispatchByRideId,
   getAdminRefundById,
@@ -24,6 +26,10 @@ export const adminOperationsQueryKeys = {
     ["admin", "operations", "trip", "fare", tripId] as const,
   tripPayment: (tripId: string) =>
     ["admin", "operations", "payment", "trip", tripId] as const,
+  paymentsList: (params?: Record<string, unknown>) =>
+    ["admin", "operations", "payments", "list", params ?? "default"] as const,
+  refundsList: (params?: Record<string, unknown>) =>
+    ["admin", "operations", "refunds", "list", params ?? "default"] as const,
   paymentRefunds: (paymentId: string) =>
     ["admin", "operations", "refunds", "payment", paymentId] as const,
   refundById: (refundId: string) =>
@@ -112,6 +118,56 @@ export function useAdminRefundLookupQuery(
     queryKey: adminOperationsQueryKeys.refundById(refundId),
     queryFn: () => getAdminRefundById(refundId),
     enabled: enabled && Boolean(refundId),
+    retry: shouldRetryAdminQuery,
+  });
+}
+
+export function useAdminPaymentsListQuery(
+  params: {
+    status?: string;
+    method?: string;
+    provider?: string;
+    trip_id?: string;
+    passenger_id?: string;
+    created_from?: string;
+    created_to?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: adminOperationsQueryKeys.paymentsList(
+      params as Record<string, unknown>,
+    ),
+    queryFn: () => adminListPayments(params),
+    enabled,
+    retry: shouldRetryAdminQuery,
+  });
+}
+
+export function useAdminRefundsListQuery(
+  params: {
+    status?: string;
+    method?: string;
+    provider?: string;
+    payment_id?: string;
+    trip_id?: string;
+    passenger_id?: string;
+    manual_review_required?: boolean;
+    created_from?: string;
+    created_to?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: adminOperationsQueryKeys.refundsList(
+      params as Record<string, unknown>,
+    ),
+    queryFn: () => adminListRefunds(params),
+    enabled,
     retry: shouldRetryAdminQuery,
   });
 }

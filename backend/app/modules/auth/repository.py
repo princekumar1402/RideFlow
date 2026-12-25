@@ -11,7 +11,7 @@ import uuid
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.auth.models import RefreshToken
+from app.modules.auth.models import AuthActionToken, AuthTokenPurpose, RefreshToken
 
 
 class RefreshTokenRepository:
@@ -99,3 +99,82 @@ class RefreshTokenRepository:
         )
         result = await self.session.execute(stmt)
         return result.rowcount or 0
+
+
+class AuthActionTokenRepository:
+    """Data-access layer for single-use AuthActionToken records."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create(
+        self,
+        *,
+        user_id: uuid.UUID,
+        purpose: AuthTokenPurpose,
+        token_hash: str,
+        expires_at: datetime,
+    ) -> AuthActionToken:
+        token = AuthActionToken(
+            user_id=user_id,
+            purpose=purpose,
+            token_hash=token_hash,
+            expires_at=expires_at,
+        )
+        self.session.add(token)
+        await self.session.flush()
+        return token
+
+    async def invalidate_unused_for_user(
+        self,
+        user_id: uuid.UUID,
+        purpose: AuthTokenPurpose,
+        *,
+        used_at: datetime,
+    ) -> int:
+        """Mark all prior unused tokens of `purpose` for `user_id` as consumed."""
+        stmt = (
+            update(AuthActionToken)
+            .where(
+                AuthActionToken.user_id == user_id,
+                AuthActionToken.purpose == purpose,
+                AuthActionToken.used_at.is_(None),
+            )
+            .values(used_at=used_at)
+        )
+        result = await self.session.execute(stmt)
+        return result.rowcount or 0
+
+    async def get_by_hash_for_update(
+        self, token_hash: str
+    ) -> AuthActionToken | None:
+        """Fetch an AuthActionToken with `SELECT ... FOR UPDATE` for atomic consumption."""
+        stmt = (
+            select(AuthActionToken)
+            .where(AuthActionToken.token_hash == token_hash)
+            .with_for_update()
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_latest_unused_for_user(
+        self,
+        user_id: uuid.UUID,
+        purpose: AuthTokenPurpose,
+        *,
+        now: datetime,
+    ) -> AuthActionToken | None:
+        """Fetch the most recent unused, unexpired token of `purpose` for `user_id`."""
+        stmt = (
+            select(AuthActionToken)
+            .where(
+                AuthActionToken.user_id == user_id,
+                AuthActionToken.purpose == purpose,
+                AuthActionToken.used_at.is_(None),
+                AuthActionToken.expires_at > now,
+            )
+            .order_by(AuthActionToken.created_at.desc())
+            .limit(1)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()

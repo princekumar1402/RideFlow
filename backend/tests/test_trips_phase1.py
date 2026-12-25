@@ -575,22 +575,46 @@ class TestDispatchToTripIntegration:
                 )
                 assert trip1_retry.id == trip1.id
 
-                # Cancel disp1 and create disp2 for same ride with driver2 -> Trip creation must reject
-                await DispatchService(session).cancel_dispatch(u_pax, disp1.id)
+                # Creating a second non-cancelled Trip for the same ride must reject;
+                # after trip1 is cancelled, a fresh dispatch/trip for the same ride succeeds.
                 other_drv = p_drv2 if disp1.driver_profile_id == p_drv1.id else p_drv1
                 async with session.begin():
                     disp2 = RideDispatch(
                         ride_request_id=ride.id,
                         driver_profile_id=other_drv.id,
-                        status=DispatchStatus.MATCHED,
+                        status=DispatchStatus.CANCELLED,
                         candidate_distance=120.0,
                         assigned_at=datetime.now(timezone.utc),
+                        cancelled_at=datetime.now(timezone.utc),
                     )
                     session.add(disp2)
                     await session.flush()
 
+                # Force disp2 matched after cancelling disp1 -> new Trip is allowed after cancellation
+                await DispatchService(session).cancel_dispatch(u_pax, disp1.id)
+                async with session.begin():
+                    disp2.status = DispatchStatus.MATCHED
+                    disp2.cancelled_at = None
+                trip2 = await TripService(session).create_trip_from_dispatch(u_pax, disp2.id)
+                assert trip2.id != trip1.id
+                assert trip2.driver_profile_id == other_drv.id
+
+                # Creating a third dispatch while trip2 is non-cancelled must reject
+                third_drv = p_drv1 if other_drv.id == p_drv2.id else p_drv2
+                async with session.begin():
+                    disp2.status = DispatchStatus.COMPLETED
+                    await session.flush()
+                    disp3 = RideDispatch(
+                        ride_request_id=ride.id,
+                        driver_profile_id=third_drv.id,
+                        status=DispatchStatus.MATCHED,
+                        candidate_distance=130.0,
+                        assigned_at=datetime.now(timezone.utc),
+                    )
+                    session.add(disp3)
+                    await session.flush()
                 with pytest.raises(TripAlreadyExistsError):
-                    await TripService(session).create_trip_from_dispatch(u_pax, disp2.id)
+                    await TripService(session).create_trip_from_dispatch(u_pax, disp3.id)
         finally:
             await _cleanup_users(emails)
 

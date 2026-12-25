@@ -143,8 +143,37 @@ export interface DispatchRead {
   cancelled_at: string | null;
   cancellation_reason: string | null;
   notes: string | null;
+  offer_expires_at?: string | null;
+  attempt_count?: number | null;
+  pickup_address?: string | null;
+  pickup_latitude?: number | null;
+  pickup_longitude?: number | null;
+  dropoff_address?: string | null;
+  dropoff_latitude?: number | null;
+  dropoff_longitude?: number | null;
+  ride_type?: string | null;
+  passenger_count?: number | null;
+  passenger_name?: string | null;
+  estimated_fare_paise?: number | null;
+  estimated_distance_meters?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface DriverOfferListResponse {
+  items: DispatchRead[];
+  total: number;
+}
+
+export interface DispatchDeclineRequest {
+  reason?: string | null;
+}
+
+export interface DispatchDeclineResponse {
+  dispatch_id: string;
+  ride_request_id: string;
+  outcome: "declined";
+  reassignment_status: "reassigned" | "no_drivers_found" | "expired";
 }
 
 export type DriverTripStatus =
@@ -166,8 +195,32 @@ export interface DriverTripRead {
   completed_at: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;
+  pickup_address?: string | null;
+  pickup_latitude?: number | null;
+  pickup_longitude?: number | null;
+  dropoff_address?: string | null;
+  dropoff_latitude?: number | null;
+  dropoff_longitude?: number | null;
+  ride_type?: string | null;
+  passenger_count?: number | null;
+  driver_name?: string | null;
+  vehicle_make?: string | null;
+  vehicle_model?: string | null;
+  vehicle_color?: string | null;
+  vehicle_license_plate?: string | null;
+  vehicle_type?: string | null;
+  passenger_name?: string | null;
+  estimated_fare_paise?: number | null;
+  final_fare_paise?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface DriverTripListResponse {
+  items: DriverTripRead[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export type LedgerEntryType =

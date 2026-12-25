@@ -102,13 +102,14 @@ export function AdminDashboardPage() {
     ]);
   };
 
-  const pendingPayouts = pendingPayoutsQuery.data ?? [];
+  const pendingPayouts = pendingPayoutsQuery.data?.items ?? [];
+  const pendingPayoutTotalCount = pendingPayoutsQuery.data?.total ?? 0;
   const pendingPayoutTotalPaise = pendingPayouts.reduce(
     (sum, p) => sum + p.amount_paise,
     0,
   );
-  const openDiscrepancies = openDiscrepanciesQuery.data ?? [];
-  const latestRun = (reconRunsQuery.data ?? [])[0];
+  const openDiscrepancyTotalCount = openDiscrepanciesQuery.data?.total ?? 0;
+  const latestRun = (reconRunsQuery.data?.items ?? [])[0];
   const notifSummary = notificationSummaryQuery.data;
   const auditLogs = auditLogsQuery.data?.items ?? [];
 
@@ -221,7 +222,7 @@ export function AdminDashboardPage() {
                 ? "—"
                 : pendingPayoutsQuery.isError
                   ? "Error"
-                  : `${pendingPayouts.length}${pendingPayouts.length === 50 ? "+" : ""}`}
+                  : `${pendingPayoutTotalCount}`}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-body-sm text-secondary-text tabular-nums">
@@ -246,7 +247,7 @@ export function AdminDashboardPage() {
                 ? "—"
                 : openDiscrepanciesQuery.isError
                   ? "Error"
-                  : `${openDiscrepancies.length}${openDiscrepancies.length === 50 ? "+" : ""}`}
+                  : `${openDiscrepancyTotalCount}`}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-body-sm text-secondary-text">

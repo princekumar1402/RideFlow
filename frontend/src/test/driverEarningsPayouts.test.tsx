@@ -220,7 +220,13 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
       }
       if (url.includes("/drivers/me/earnings/ledger")) {
         const offset = Number((config.params as { offset?: number } | undefined)?.offset ?? 0);
-        return makeResponse(config, 200, offset >= 20 ? page2 : page1);
+        const items = offset >= 20 ? page2 : page1;
+        return makeResponse(config, 200, {
+          items,
+          total: page1.length + page2.length,
+          limit: 20,
+          offset,
+        });
       }
       throw new Error(`Unhandled URL: ${url}`);
     };
@@ -238,7 +244,7 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
     expect(await screen.findByText("Trip #1 fare settlement")).toBeInTheDocument();
   });
 
-  it("renders empty state on /driver/trips with backend limitation notice and links trip_id when present", async () => {
+  it("renders empty state on /driver/trips and links trip when present", async () => {
     let returnEmpty = true;
 
     apiClient.defaults.adapter = async (config) => {
@@ -252,21 +258,44 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
       if (url.endsWith("/drivers/me/vehicles")) {
         return makeResponse(config, 200, { items: [], total: 0, primary_vehicle_id: null });
       }
+      if (url.endsWith("/drivers/me/active-trip")) {
+        return makeResponse(config, 200, null);
+      }
       if (url.endsWith("/notifications/unread-count")) {
         return makeResponse(config, 200, { unread_count: 0 });
       }
-      if (url.includes("/drivers/me/earnings/ledger")) {
+      if (url.includes("/drivers/me/trips")) {
         return makeResponse(
           config,
           200,
           returnEmpty
-            ? []
-            : [
-                makeLedgerEntry(99, {
-                  trip_id: "trip-99",
-                  description: "Completed Airport Trip",
-                }),
-              ],
+            ? { items: [], total: 0, limit: 20, offset: 0 }
+            : {
+                items: [
+                  {
+                    id: "trip-99",
+                    ride_request_id: "ride-99",
+                    dispatch_id: "dsp-99",
+                    passenger_id: "pax-1",
+                    driver_profile_id: "drv-prof-1",
+                    status: "completed",
+                    accepted_at: "2026-04-10T09:50:00Z",
+                    started_at: "2026-04-10T09:55:00Z",
+                    completed_at: "2026-04-10T10:15:00Z",
+                    cancelled_at: null,
+                    cancellation_reason: null,
+                    pickup_address: "Indiranagar",
+                    dropoff_address: "Airport",
+                    ride_type: "standard",
+                    final_fare_paise: 42500,
+                    created_at: "2026-04-10T09:50:00Z",
+                    updated_at: "2026-04-10T10:15:00Z",
+                  },
+                ],
+                total: 1,
+                limit: 20,
+                offset: 0,
+              },
         );
       }
       throw new Error(`Unhandled URL: ${url}`);
@@ -274,8 +303,7 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
 
     const firstRender = renderDriverRoute("/driver/trips");
 
-    expect(await screen.findByText(/Ledger-backed history:/i)).toBeInTheDocument();
-    expect(await screen.findByText("No trip ledger entries yet")).toBeInTheDocument();
+    expect(await screen.findByText("No trips found")).toBeInTheDocument();
 
     firstRender.unmount();
     queryClient.clear();
@@ -331,7 +359,7 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
         return makeResponse(config, 200, { ...makePayoutMethod({ id: "pm-2", is_active: false }) });
       }
       if (url.includes("/drivers/me/payouts")) {
-        return makeResponse(config, 200, []);
+        return makeResponse(config, 200, { items: [], total: 0, limit: 20, offset: 0 });
       }
       throw new Error(`Unhandled URL: ${method} ${url}`);
     };
@@ -392,7 +420,12 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
         return makeResponse(config, 200, [makePayoutMethod()]);
       }
       if (url.endsWith("/drivers/me/payouts") && method === "GET") {
-        return makeResponse(config, 200, payouts);
+        return makeResponse(config, 200, {
+          items: payouts,
+          total: payouts.length,
+          limit: 20,
+          offset: 0,
+        });
       }
       if (url.endsWith("/drivers/me/payouts") && method === "POST") {
         const headers = config.headers as Record<string, string>;
@@ -486,29 +519,73 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
       if (url.endsWith("/drivers/me/earnings/summary")) {
         return makeResponse(config, 200, makeSummary());
       }
+      if (url.endsWith("/drivers/me/active-trip")) {
+        return makeResponse(config, 200, null);
+      }
+      if (url.includes("/drivers/me/trips")) {
+        const offset = Number((config.params as { offset?: number } | undefined)?.offset ?? 0);
+        return makeResponse(config, 200, {
+          items:
+            offset >= 20
+              ? []
+              : Array.from({ length: 20 }, (_, i) => ({
+                  id: `trip-page-${i + 1}`,
+                  ride_request_id: `ride-${i + 1}`,
+                  dispatch_id: `dsp-${i + 1}`,
+                  passenger_id: "pax-1",
+                  driver_profile_id: "drv-prof-1",
+                  status: "completed",
+                  accepted_at: "2026-04-10T10:00:00Z",
+                  started_at: "2026-04-10T10:02:00Z",
+                  completed_at: "2026-04-10T10:20:00Z",
+                  cancelled_at: null,
+                  cancellation_reason: null,
+                  pickup_address: `Pickup #${i + 1}`,
+                  dropoff_address: `Dropoff #${i + 1}`,
+                  final_fare_paise: 12000,
+                  created_at: "2026-04-10T10:00:00Z",
+                  updated_at: "2026-04-10T10:20:00Z",
+                })),
+          total: 25,
+          limit: 20,
+          offset,
+        });
+      }
       if (url.includes("/drivers/me/earnings/ledger")) {
         const offset = Number((config.params as { offset?: number } | undefined)?.offset ?? 0);
-        return makeResponse(config, 200, offset >= 20 ? [] : page1Ledger);
+        const items = offset >= 20 ? [] : page1Ledger;
+        return makeResponse(config, 200, {
+          items,
+          total: 25,
+          limit: 20,
+          offset,
+        });
       }
       if (url.endsWith("/drivers/me/payout-methods")) {
         return makeResponse(config, 200, [makePayoutMethod()]);
       }
       if (url.includes("/drivers/me/payouts")) {
         const offset = Number((config.params as { offset?: number } | undefined)?.offset ?? 0);
-        return makeResponse(config, 200, offset >= 20 ? [] : page1Payouts);
+        const items = offset >= 20 ? [] : page1Payouts;
+        return makeResponse(config, 200, {
+          items,
+          total: 25,
+          limit: 20,
+          offset,
+        });
       }
       throw new Error(`Unhandled URL: ${url}`);
     };
 
     // 1. /driver/trips
     const tripsView = renderDriverRoute("/driver/trips");
-    expect(await screen.findByText("Trip #1 fare settlement")).toBeInTheDocument();
+    expect(await screen.findByText("trip-page-1")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /next/i }));
-    expect(await screen.findByText(/No trip ledger entries on this page/i)).toBeInTheDocument();
+    expect(await screen.findByText(/No more trips on this page/i)).toBeInTheDocument();
     const prevTrips = screen.getByRole("button", { name: /previous/i });
     expect(prevTrips).toBeEnabled();
     await user.click(prevTrips);
-    expect(await screen.findByText("Trip #1 fare settlement")).toBeInTheDocument();
+    expect(await screen.findByText("trip-page-1")).toBeInTheDocument();
     tripsView.unmount();
     queryClient.clear();
 
@@ -567,7 +644,12 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
         ]);
       }
       if (url.endsWith("/drivers/me/payouts") && method === "GET") {
-        return makeResponse(config, 200, payouts);
+        return makeResponse(config, 200, {
+          items: payouts,
+          total: payouts.length,
+          limit: 20,
+          offset: 0,
+        });
       }
       if (url.endsWith("/drivers/me/payouts") && method === "POST") {
         const headers = config.headers as Record<string, string>;
@@ -687,7 +769,7 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
         return makeResponse(config, 200, methods[1]);
       }
       if (url.includes("/drivers/me/payouts")) {
-        return makeResponse(config, 200, []);
+        return makeResponse(config, 200, { items: [], total: 0, limit: 20, offset: 0 });
       }
       throw new Error(`Unhandled URL: ${method} ${url}`);
     };
@@ -731,15 +813,26 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
       if (url.endsWith("/drivers/me/earnings/summary")) {
         return makeResponse(config, 200, makeSummary({ deficit_paise: 35000 }));
       }
+      if (url.endsWith("/drivers/me/active-trip")) {
+        return makeResponse(config, 200, null);
+      }
+      if (url.includes("/drivers/me/trips")) {
+        return makeResponse(config, 200, { items: [], total: 0, limit: 20, offset: 0 });
+      }
       if (url.includes("/drivers/me/earnings/ledger")) {
-        return makeResponse(config, 200, [
-          makeLedgerEntry(10, {
-            entry_type: "cash_commission_debit",
-            amount_paise: -35000,
-            trip_id: null,
-            description: "Platform commission adjustment",
-          }),
-        ]);
+        return makeResponse(config, 200, {
+          items: [
+            makeLedgerEntry(10, {
+              entry_type: "cash_commission_debit",
+              amount_paise: -35000,
+              trip_id: null,
+              description: "Platform commission adjustment",
+            }),
+          ],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        });
       }
       throw new Error(`Unhandled URL: ${url}`);
     };
@@ -751,8 +844,7 @@ describe("M12.4E Driver Trip History, Earnings & Payouts", () => {
     queryClient.clear();
 
     const tripsView = renderDriverRoute("/driver/trips");
-    expect(await screen.findByText("Platform commission adjustment")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "View Trip" })).not.toBeInTheDocument();
+    expect(await screen.findByText("No trips found")).toBeInTheDocument();
     tripsView.unmount();
     queryClient.clear();
 

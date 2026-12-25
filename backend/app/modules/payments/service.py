@@ -30,6 +30,8 @@ from app.modules.payments.gateway import (
     get_payment_gateway,
 )
 from app.modules.payments.models import (
+    CancellationCharge,
+    CancellationSettlementStatus,
     Payment,
     PaymentAttempt,
     PaymentAttemptStatus,
@@ -37,8 +39,13 @@ from app.modules.payments.models import (
     PaymentProvider,
     PaymentStatus,
 )
-from app.modules.payments.repository import PaymentRepository
+from app.modules.payments.repository import (
+    CancellationChargeRepository,
+    PaymentRepository,
+)
 from app.modules.payments.schemas import (
+    CancellationChargePayResponse,
+    CancellationChargeRead,
     PaymentInitiateResponse,
     PaymentRead,
     PaymentVerifyRequest,
@@ -46,6 +53,7 @@ from app.modules.payments.schemas import (
 from app.modules.trips.models import Trip, TripStatus
 from app.modules.trips.repository import TripRepository
 from app.modules.users.models import User, UserRole
+from app.schemas.pagination import PaginatedResponse
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +64,51 @@ def build_payment_receipt(payment_id: uuid.UUID) -> str:
     Reused across every retry/recovery attempt of the same logical Payment.
     """
     return f"rf_pay_{payment_id.hex}"
+
+
+async def settle_cancellation_charge_on_payment_capture_in_tx(
+    session: AsyncSession,
+    *,
+    trip: Trip,
+    payment: Payment,
+) -> CancellationCharge | None:
+    """
+    Mark a `PENDING` `CancellationCharge` as `SETTLED` atomically inside the
+    caller's transaction once `payment` is `CAPTURED` on a `CANCELLED` Trip.
+
+    Caller MUST already hold locks in canonical order:
+    `DriverProfile -> Trip -> Payment`.
+    Never credits driver earnings or emits `CANCELLATION_SHARE_CREDIT`.
+    """
+    if (
+        trip.status != TripStatus.CANCELLED
+        or payment.status != PaymentStatus.CAPTURED
+        or payment.trip_id != trip.id
+    ):
+        return None
+
+    charge = await CancellationChargeRepository(session).get_by_trip_id_for_update(
+        trip.id
+    )
+    if charge is None:
+        return None
+    if charge.settlement_status != CancellationSettlementStatus.PENDING:
+        return charge
+    if (
+        payment.captured_amount_paise != charge.fee_paise
+        or payment.currency.upper() != charge.currency.upper()
+    ):
+        logger.warning(
+            "Cancellation charge settlement skipped due to amount/currency mismatch trip_id=%s payment_id=%s",
+            trip.id,
+            payment.id,
+        )
+        return charge
+
+    charge.payment_id = payment.id
+    charge.settlement_status = CancellationSettlementStatus.SETTLED
+    await session.flush()
+    return charge
 
 
 @dataclass(frozen=True)
@@ -214,6 +267,7 @@ class PaymentService:
         self.session = session
         self._gateway = gateway
         self.payment_repo = PaymentRepository(session)
+        self.charge_repo = CancellationChargeRepository(session)
         self.trip_repo = TripRepository(session)
         self.fare_repo = FareRepository(session)
         self.driver_repo = DriverRepository(session)
@@ -443,6 +497,243 @@ class PaymentService:
         if immediate_response is not None:
             return immediate_response, False
 
+        assert payment_id is not None
+        return await self._complete_online_order_phase(
+            gw=gw,
+            trip_id=trip_id,
+            payment_id=payment_id,
+            amount_paise=amount_paise,
+            currency=currency,
+            should_lookup_first=should_lookup_first,
+            is_new_payment=is_new_payment,
+        )
+
+    async def initiate_cancellation_charge_payment(
+        self,
+        *,
+        current_user: User,
+        trip_id: uuid.UUID,
+        idempotency_key: str,
+    ) -> tuple[CancellationChargePayResponse, bool]:
+        """
+        Initiate or safely recover an online gateway payment for a `PENDING`
+        `CancellationCharge` on a `CANCELLED` Trip.
+
+        Preserves canonical lock order:
+        `DriverProfile -> Trip -> Payment -> CancellationCharge`
+        and marks the charge `SETTLED` only after confirmed payment capture.
+        """
+        idem_key = self._normalize_idempotency_key(idempotency_key)
+        gw = self.gateway
+        now = datetime.now(timezone.utc)
+        lease_ttl = timedelta(
+            seconds=(
+                settings.PAYMENT_GATEWAY_CONNECT_TIMEOUT_SECONDS
+                + settings.PAYMENT_GATEWAY_READ_TIMEOUT_SECONDS
+                + 5.0
+            )
+        )
+
+        immediate_response: PaymentInitiateResponse | None = None
+        immediate_charge: CancellationCharge | None = None
+        payment_id: uuid.UUID | None = None
+        amount_paise: int = 0
+        currency: str = ""
+        should_lookup_first: bool = False
+        is_new_payment: bool = False
+
+        trip_meta = await self.trip_repo.get_by_id(trip_id)
+        if trip_meta is None:
+            raise PaymentNotFoundError(f"Trip '{trip_id}' not found.")
+
+        async with self._transaction():
+            if trip_meta.driver_profile_id is not None:
+                await self.driver_repo.get_by_id_for_update(
+                    trip_meta.driver_profile_id
+                )
+            trip = await self.trip_repo.get_by_id_for_update(trip_id)
+            if trip is None:
+                raise PaymentNotFoundError(f"Trip '{trip_id}' not found.")
+
+            if (
+                current_user.role != UserRole.PASSENGER
+                or trip.passenger_id != current_user.id
+            ):
+                raise UnauthorizedPaymentAccessError(
+                    "Only the owning passenger can pay this trip's cancellation charge."
+                )
+
+            if trip.status != TripStatus.CANCELLED:
+                raise PaymentStateConflictError(
+                    "Cancellation charge payment is only valid for cancelled trips."
+                )
+
+            existing_idem = await self.payment_repo.get_by_passenger_idempotency(
+                current_user.id, idem_key
+            )
+            active_payment = await self.payment_repo.get_active_or_captured_for_trip(
+                trip.id, for_update=True
+            )
+            charge = await self.charge_repo.get_by_trip_id_for_update(trip.id)
+            if charge is None:
+                raise PaymentNotFoundError(
+                    f"No cancellation charge found for trip '{trip_id}'."
+                )
+
+            if existing_idem is not None:
+                if existing_idem.trip_id != trip.id:
+                    raise PaymentStateConflictError(
+                        "Idempotency-Key has already been used for a different trip."
+                    )
+                if existing_idem.method != PaymentMethod.ONLINE_GATEWAY:
+                    raise PaymentStateConflictError(
+                        "Idempotency-Key belongs to a non-online payment."
+                    )
+                locked_payment = await self.payment_repo.get_by_id_for_update(
+                    existing_idem.id
+                )
+                assert locked_payment is not None
+
+                if (
+                    charge.settlement_status != CancellationSettlementStatus.PENDING
+                    and not (
+                        charge.settlement_status == CancellationSettlementStatus.SETTLED
+                        and charge.payment_id == locked_payment.id
+                    )
+                ):
+                    raise PaymentStateConflictError(
+                        f"Cancellation charge is already '{charge.settlement_status.value}'."
+                    )
+
+                if (
+                    locked_payment.status != PaymentStatus.PENDING
+                    or locked_payment.gateway_order_id is not None
+                ):
+                    immediate_response = PaymentInitiateResponse(
+                        payment=PaymentRead.model_validate(locked_payment),
+                        checkout_order_id=locked_payment.gateway_order_id,
+                        checkout_key_id=gw.public_key_id,
+                    )
+                    immediate_charge = charge
+                else:
+                    attempts = await self.payment_repo.list_attempts_for_payment(
+                        locked_payment.id
+                    )
+                    if attempts and attempts[-1].status == PaymentAttemptStatus.INITIATED:
+                        if attempts[-1].created_at >= now - lease_ttl:
+                            raise PaymentStateConflictError(
+                                "Payment gateway request is currently in progress; please retry shortly."
+                            )
+                    next_num = (attempts[-1].attempt_number + 1) if attempts else 1
+                    await self.payment_repo.create_attempt(
+                        PaymentAttempt(
+                            payment_id=locked_payment.id,
+                            attempt_number=next_num,
+                            status=PaymentAttemptStatus.INITIATED,
+                        )
+                    )
+                    payment_id = locked_payment.id
+                    amount_paise = locked_payment.amount_paise
+                    currency = locked_payment.currency
+                    should_lookup_first = len(attempts) > 0
+                    is_new_payment = False
+            else:
+                if charge.settlement_status != CancellationSettlementStatus.PENDING:
+                    raise PaymentStateConflictError(
+                        f"Cancellation charge is already '{charge.settlement_status.value}' and cannot be paid."
+                    )
+                if charge.fee_paise <= 0:
+                    raise PaymentStateConflictError(
+                        "Cancellation charge has zero fee and does not require payment."
+                    )
+                if active_payment is not None:
+                    raise PaymentStateConflictError(
+                        "An active or captured payment already exists for this cancellation charge."
+                    )
+
+                payment = Payment(
+                    id=uuid.uuid4(),
+                    trip_id=trip.id,
+                    passenger_id=trip.passenger_id,
+                    method=PaymentMethod.ONLINE_GATEWAY,
+                    provider=gw.provider,
+                    status=PaymentStatus.PENDING,
+                    currency=charge.currency,
+                    amount_paise=charge.fee_paise,
+                    captured_amount_paise=0,
+                    refunded_amount_paise=0,
+                    idempotency_key=idem_key,
+                )
+                try:
+                    async with self.session.begin_nested():
+                        await self.payment_repo.create_payment(payment)
+                except IntegrityError as exc:
+                    raise PaymentStateConflictError(
+                        "Concurrent or duplicate cancellation payment initiation detected."
+                    ) from exc
+
+                await self.payment_repo.create_attempt(
+                    PaymentAttempt(
+                        payment_id=payment.id,
+                        attempt_number=1,
+                        status=PaymentAttemptStatus.INITIATED,
+                    )
+                )
+                payment_id = payment.id
+                amount_paise = payment.amount_paise
+                currency = payment.currency
+                should_lookup_first = False
+                is_new_payment = True
+
+        if immediate_response is not None:
+            assert immediate_charge is not None
+            return (
+                CancellationChargePayResponse(
+                    cancellation_charge=CancellationChargeRead.model_validate(
+                        immediate_charge
+                    ),
+                    payment=immediate_response.payment,
+                    checkout_order_id=immediate_response.checkout_order_id,
+                    checkout_key_id=immediate_response.checkout_key_id,
+                ),
+                False,
+            )
+
+        assert payment_id is not None
+        init_res, created = await self._complete_online_order_phase(
+            gw=gw,
+            trip_id=trip_id,
+            payment_id=payment_id,
+            amount_paise=amount_paise,
+            currency=currency,
+            should_lookup_first=should_lookup_first,
+            is_new_payment=is_new_payment,
+        )
+        refreshed_charge = await self.charge_repo.get_by_trip_id(trip_id)
+        assert refreshed_charge is not None
+        return (
+            CancellationChargePayResponse(
+                cancellation_charge=CancellationChargeRead.model_validate(
+                    refreshed_charge
+                ),
+                payment=init_res.payment,
+                checkout_order_id=init_res.checkout_order_id,
+                checkout_key_id=init_res.checkout_key_id,
+            ),
+            created,
+        )
+
+    async def _complete_online_order_phase(
+        self,
+        *,
+        gw: PaymentGateway,
+        trip_id: uuid.UUID,
+        payment_id: uuid.UUID,
+        amount_paise: int,
+        currency: str,
+        should_lookup_first: bool,
+        is_new_payment: bool,
+    ) -> tuple[PaymentInitiateResponse, bool]:
         assert payment_id is not None
         receipt = build_payment_receipt(payment_id)
 
@@ -716,11 +1007,10 @@ class PaymentService:
         trip_meta = await self.trip_repo.get_by_id(trip_id)
 
         async with self._transaction():
-            if trip_meta is not None and trip_meta.driver_profile_id is not None:
-                await self.driver_repo.get_by_id_for_update(
-                    trip_meta.driver_profile_id
-                )
-            await self.trip_repo.get_by_id_for_update(trip_id)
+            await self.driver_repo.get_by_id_for_update(
+                trip_meta.driver_profile_id
+            ) if (trip_meta is not None and trip_meta.driver_profile_id is not None) else None
+            locked_trip = await self.trip_repo.get_by_id_for_update(trip_id)
             locked_payment = await self.payment_repo.get_by_id_for_update(payment_id)
             assert locked_payment is not None
             attempts = await self.payment_repo.list_attempts_for_payment(payment_id)
@@ -780,11 +1070,21 @@ class PaymentService:
                     else:
                         await self.session.flush()
                         if locked_payment.status == PaymentStatus.CAPTURED:
-                            from app.modules.payments.earnings import EarningsService
+                            if (
+                                locked_trip is not None
+                                and locked_trip.status == TripStatus.CANCELLED
+                            ):
+                                await settle_cancellation_charge_on_payment_capture_in_tx(
+                                    self.session,
+                                    trip=locked_trip,
+                                    payment=locked_payment,
+                                )
+                            else:
+                                from app.modules.payments.earnings import EarningsService
 
-                            await EarningsService(self.session).record_trip_earning_in_tx(
-                                trip_id=trip_id
-                            )
+                                await EarningsService(self.session).record_trip_earning_in_tx(
+                                    trip_id=trip_id
+                                )
                         if locked_payment.status in {
                             PaymentStatus.CAPTURED,
                             PaymentStatus.FAILED,
@@ -1002,3 +1302,107 @@ class PaymentService:
             raise PaymentNotFoundError(f"No payment found for trip '{trip_id}'.")
 
         return PaymentRead.model_validate(payment)
+
+    async def get_payment_by_id(
+        self,
+        *,
+        current_user: User,
+        payment_id: uuid.UUID,
+    ) -> PaymentRead:
+        """
+        Direct `Payment` lookup by ID.
+        - `ADMIN` can inspect any payment.
+        - `PASSENGER` can inspect only payments they own; another user's payment
+          returns 404 (`PaymentNotFoundError`) so existence is never leaked.
+        - Other roles receive 403 (`UnauthorizedPaymentAccessError`).
+        """
+        if current_user.role == UserRole.ADMIN:
+            payment = await self.payment_repo.get_by_id(payment_id)
+        elif current_user.role == UserRole.PASSENGER:
+            payment = await self.payment_repo.get_by_id_for_passenger(
+                payment_id, current_user.id
+            )
+        else:
+            raise UnauthorizedPaymentAccessError(
+                "Only passengers or admins can inspect payments by ID."
+            )
+
+        if payment is None:
+            raise PaymentNotFoundError(f"Payment '{payment_id}' not found.")
+
+        return PaymentRead.model_validate(payment)
+
+    async def list_passenger_payments(
+        self,
+        *,
+        current_user: User,
+        status: PaymentStatus | None = None,
+        method: PaymentMethod | None = None,
+        trip_id: uuid.UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> PaginatedResponse[PaymentRead]:
+        """List payments belonging to the authenticated passenger."""
+        if current_user.role != UserRole.PASSENGER:
+            raise UnauthorizedPaymentAccessError(
+                "Only passengers can access passenger payment history."
+            )
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.payment_repo.list_payments_paginated(
+            passenger_id=current_user.id,
+            status=status,
+            method=method,
+            trip_id=trip_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+        return PaginatedResponse[PaymentRead](
+            items=[PaymentRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+
+    async def admin_list_payments(
+        self,
+        *,
+        current_user: User,
+        status: PaymentStatus | None = None,
+        method: PaymentMethod | None = None,
+        provider: PaymentProvider | None = None,
+        trip_id: uuid.UUID | None = None,
+        passenger_id: uuid.UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> PaginatedResponse[PaymentRead]:
+        """Global Admin listing of `Payment` records with filters and pagination."""
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError(
+                "Only ADMIN users can list global payments."
+            )
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.payment_repo.list_payments_paginated(
+            passenger_id=passenger_id,
+            status=status,
+            method=method,
+            provider=provider,
+            trip_id=trip_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+        return PaginatedResponse[PaymentRead](
+            items=[PaymentRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )

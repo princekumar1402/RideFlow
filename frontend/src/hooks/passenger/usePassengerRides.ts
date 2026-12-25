@@ -3,12 +3,17 @@ import axios from "axios";
 import {
   cancelRideRequest,
   createRideRequest,
+  getActiveRideRequest,
   getRideRequest,
   listRideRequests,
   type ListRidesParams,
 } from "@/api/passenger/rides";
 import { passengerQueryKeys } from "@/hooks/passenger/usePassengerProfile";
-import type { RideCancelRequest, RideRequestCreate } from "@/types/passenger";
+import type {
+  RideActiveRead,
+  RideCancelRequest,
+  RideRequestCreate,
+} from "@/types/passenger";
 
 function shouldRetryRideQuery(failureCount: number, error: unknown): boolean {
   if (axios.isAxiosError(error)) {
@@ -18,6 +23,15 @@ function shouldRetryRideQuery(failureCount: number, error: unknown): boolean {
     }
   }
   return failureCount < 1;
+}
+
+export function useActiveRideQuery(enabled = true) {
+  return useQuery<RideActiveRead | null>({
+    queryKey: passengerQueryKeys.activeRide(),
+    queryFn: () => getActiveRideRequest(),
+    enabled,
+    retry: shouldRetryRideQuery,
+  });
 }
 
 export function useRideRequestsQuery(
@@ -60,6 +74,12 @@ export function useCreateRideMutation() {
       queryClient.setQueryData(passengerQueryKeys.ride(ride.id), ride);
       void queryClient.invalidateQueries({
         queryKey: ["passenger", "rides"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: passengerQueryKeys.activeRide(),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: passengerQueryKeys.activeTrip(),
       });
     },
   });

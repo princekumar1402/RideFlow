@@ -30,11 +30,12 @@ from app.modules.drivers.models import (
     DriverProfile,
 )
 from app.modules.drivers.repository import DriverRepository
+from app.modules.fares.repository import FareRepository
 from app.modules.rides.models import RideRequest, RideRequestStatus
 from app.modules.rides.repository import RideRepository
 from app.modules.trips.models import Trip, TripStatus, can_transition_trip
 from app.modules.trips.repository import TripRepository
-from app.modules.trips.schemas import TripCancelRequest, TripRead
+from app.modules.trips.schemas import TripCancelRequest, TripListResponse, TripRead
 from app.modules.users.models import User, UserRole
 from app.modules.users.repository import UserRepository
 from app.modules.vehicles.models import Vehicle, VehicleVerificationStatus
@@ -96,6 +97,103 @@ class TripService:
         self.ride_repo = RideRepository(session)
         self.driver_repo = DriverRepository(session)
         self.user_repo = UserRepository(session)
+        self.fare_repo = FareRepository(session)
+
+    @staticmethod
+    def _select_driver_vehicle(driver_profile: DriverProfile | None) -> Vehicle | None:
+        if driver_profile is None:
+            return None
+        vehicles = driver_profile.__dict__.get("vehicles") or []
+        for v in vehicles:
+            if v.is_primary and v.is_active:
+                return v
+        for v in vehicles:
+            if v.is_primary:
+                return v
+        for v in vehicles:
+            if v.is_active:
+                return v
+        return vehicles[0] if vehicles else None
+
+    async def _hydrate_trips(self, trips: list[Trip]) -> list[TripRead]:
+        """Hydrate a list of Trip ORM objects with route, participant, vehicle, and fare data."""
+        if not trips:
+            return []
+
+        ride_ids = list({t.ride_request_id for t in trips})
+        trip_ids = [t.id for t in trips]
+        quotes_by_ride = await self.fare_repo.get_quotes_by_ride_request_ids(ride_ids)
+        fares_by_trip = await self.fare_repo.get_trip_fares_by_trip_ids(trip_ids)
+
+        results: list[TripRead] = []
+        for trip in trips:
+            base = TripRead.model_validate(trip)
+            ride = trip.__dict__.get("ride_request")
+            passenger_user = trip.__dict__.get("passenger")
+            driver_profile = trip.__dict__.get("driver_profile")
+
+            passenger_name: str | None = None
+            if passenger_user is not None:
+                p_profile = passenger_user.__dict__.get("passenger_profile")
+                if p_profile is not None and p_profile.full_name:
+                    passenger_name = p_profile.full_name
+                elif passenger_user.full_name:
+                    passenger_name = passenger_user.full_name
+
+            driver_name = driver_profile.full_name if driver_profile is not None else None
+            vehicle = self._select_driver_vehicle(driver_profile)
+
+            quote = quotes_by_ride.get(trip.ride_request_id)
+            trip_fare = fares_by_trip.get(trip.id)
+
+            updates: dict[str, object] = {
+                "passenger_name": passenger_name,
+                "driver_name": driver_name,
+                "estimated_fare_paise": quote.total_amount_paise if quote is not None else None,
+                "final_fare_paise": trip_fare.total_amount_paise if trip_fare is not None else None,
+            }
+            if ride is not None:
+                updates.update(
+                    {
+                        "pickup_address": ride.pickup_address,
+                        "pickup_latitude": ride.pickup_latitude,
+                        "pickup_longitude": ride.pickup_longitude,
+                        "dropoff_address": ride.dropoff_address,
+                        "dropoff_latitude": ride.dropoff_latitude,
+                        "dropoff_longitude": ride.dropoff_longitude,
+                        "ride_type": ride.ride_type,
+                        "passenger_count": ride.passenger_count,
+                    }
+                )
+            if vehicle is not None:
+                updates.update(
+                    {
+                        "vehicle_make": vehicle.make,
+                        "vehicle_model": vehicle.model,
+                        "vehicle_color": vehicle.color,
+                        "vehicle_license_plate": vehicle.registration_number,
+                        "vehicle_type": vehicle.vehicle_type,
+                    }
+                )
+            results.append(base.model_copy(update=updates))
+        return results
+
+    async def _hydrate_trip(self, trip: Trip) -> TripRead:
+        """Hydrate a single Trip ORM object, loading relationships if not already eager-loaded."""
+        target = trip
+        dp = trip.__dict__.get("driver_profile")
+        p_user = trip.__dict__.get("passenger")
+        if (
+            "ride_request" not in trip.__dict__
+            or p_user is None
+            or "passenger_profile" not in p_user.__dict__
+            or dp is None
+            or "vehicles" not in dp.__dict__
+        ):
+            loaded = await self.trip_repo.get_by_id_hydrated(trip.id)
+            if loaded is not None:
+                target = loaded
+        return (await self._hydrate_trips([target]))[0]
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[None]:
@@ -174,19 +272,29 @@ class TripService:
                 driver_profile_id=dispatch.driver_profile_id,
             )
 
-            # 3. Idempotency check for the same dispatch
-            existing_for_dispatch = await self.trip_repo.get_by_dispatch_id(
-                dispatch.id
+            # 3. Idempotency check for an active/non-cancelled Trip on this dispatch
+            existing_for_dispatch = (
+                await self.trip_repo.get_non_cancelled_by_dispatch_id_for_update(
+                    dispatch.id
+                )
             )
             if existing_for_dispatch is not None:
                 if existing_for_dispatch.ride_request_id != ride.id:
                     raise TripAlreadyExistsError(
                         "Existing trip does not match the associated ride request."
                     )
-                return TripRead.model_validate(existing_for_dispatch)
+                if existing_for_dispatch.driver_profile_id == dispatch.driver_profile_id:
+                    return await self._hydrate_trip(existing_for_dispatch)
+                raise TripAlreadyExistsError(
+                    "An active trip already exists for this dispatch."
+                )
 
-            # 4. Prevent multiple Trips for the same RideRequest
-            existing_for_ride = await self.trip_repo.get_by_ride_request_id(ride.id)
+            # 4. Prevent multiple non-cancelled Trips for the same RideRequest
+            existing_for_ride = (
+                await self.trip_repo.get_non_cancelled_by_ride_request_id_for_update(
+                    ride.id
+                )
+            )
             if existing_for_ride is not None:
                 raise TripAlreadyExistsError(
                     "A trip already exists for this ride request."
@@ -197,6 +305,8 @@ class TripService:
                 raise InvalidDispatchForTripError(
                     f"Dispatch in '{dispatch.status.value}' state cannot initialize a trip."
                 )
+            if dispatch.offer_expires_at is not None and dispatch.offer_expires_at <= now:
+                raise InvalidDispatchForTripError("Dispatch offer has expired.")
             if dispatch.driver_profile_id is None:
                 raise InvalidDispatchForTripError(
                     "Matched dispatch is missing an assigned driver."
@@ -268,14 +378,23 @@ class TripService:
                         status=TripStatus.CREATED,
                     )
             except IntegrityError as exc:
-                existing = await self.trip_repo.get_by_dispatch_id(dispatch.id)
-                if existing is not None and existing.ride_request_id == ride.id:
-                    return TripRead.model_validate(existing)
+                existing = (
+                    await self.trip_repo.get_non_cancelled_by_dispatch_id_for_update(
+                        dispatch.id
+                    )
+                )
+                if (
+                    existing is not None
+                    and existing.ride_request_id == ride.id
+                    and existing.driver_profile_id == dispatch.driver_profile_id
+                ):
+                    return await self._hydrate_trip(existing)
                 raise TripAlreadyExistsError(
                     "Trip creation conflicted with an existing trip."
                 ) from exc
 
             await self.session.refresh(trip)
+            result = await self._hydrate_trip(trip)
 
         logger.info(
             "Initialized trip id=%s ride_id=%s dispatch_id=%s driver_profile_id=%s status=%s",
@@ -285,7 +404,7 @@ class TripService:
             trip.driver_profile_id,
             trip.status.value,
         )
-        return TripRead.model_validate(trip)
+        return result
 
     async def get_trip(
         self,
@@ -302,7 +421,7 @@ class TripService:
             passenger_id=trip.passenger_id,
             driver_profile_id=trip.driver_profile_id,
         )
-        return TripRead.model_validate(trip)
+        return await self._hydrate_trip(trip)
 
     async def get_trip_for_ride(
         self,
@@ -319,7 +438,106 @@ class TripService:
             passenger_id=trip.passenger_id,
             driver_profile_id=trip.driver_profile_id,
         )
-        return TripRead.model_validate(trip)
+        return await self._hydrate_trip(trip)
+
+    async def get_active_trip(self, current_user: User) -> TripRead | None:
+        """
+        Return the caller's current active Trip (`created`, `accepted`, `in_progress`),
+        or `None` if idle. Scoped strictly to passenger or driver identity.
+        """
+        if current_user.role == UserRole.PASSENGER:
+            trip = await self.trip_repo.get_active_for_passenger(current_user.id)
+        elif current_user.role == UserRole.DRIVER:
+            driver_profile = await self.driver_repo.get_by_user_id(current_user.id)
+            if driver_profile is None:
+                return None
+            trip = await self.trip_repo.get_active_for_driver_hydrated(driver_profile.id)
+        else:
+            return None
+
+        if trip is None:
+            return None
+        return await self._hydrate_trip(trip)
+
+    async def get_driver_active_trip(self, current_driver: User) -> TripRead | None:
+        """Return the authenticated driver's active Trip, or `None` when idle."""
+        if current_driver.role != UserRole.DRIVER:
+            raise UnauthorizedTripAccessError("Requires active driver account.")
+        driver_profile = await self.driver_repo.get_by_user_id(current_driver.id)
+        if driver_profile is None:
+            return None
+        trip = await self.trip_repo.get_active_for_driver_hydrated(driver_profile.id)
+        if trip is None:
+            return None
+        return await self._hydrate_trip(trip)
+
+    async def list_trips(
+        self,
+        current_user: User,
+        *,
+        status_filter: TripStatus | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> TripListResponse:
+        """
+        List trips scoped by caller role:
+        - PASSENGER: own trips only
+        - DRIVER: own assigned trips only
+        - ADMIN: all trips
+        """
+        passenger_id: uuid.UUID | None = None
+        driver_profile_id: uuid.UUID | None = None
+
+        if current_user.role == UserRole.PASSENGER:
+            passenger_id = current_user.id
+        elif current_user.role == UserRole.DRIVER:
+            driver_profile = await self.driver_repo.get_by_user_id(current_user.id)
+            if driver_profile is None:
+                return TripListResponse(items=[], total=0, limit=limit, offset=offset)
+            driver_profile_id = driver_profile.id
+        elif current_user.role != UserRole.ADMIN:
+            raise UnauthorizedTripAccessError("Not authorized to list trips.")
+
+        items, total = await self.trip_repo.list_trips(
+            passenger_id=passenger_id,
+            driver_profile_id=driver_profile_id,
+            status=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+        return TripListResponse(
+            items=await self._hydrate_trips(items),
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_driver_trips(
+        self,
+        current_driver: User,
+        *,
+        status_filter: TripStatus | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> TripListResponse:
+        """List all trips assigned to the authenticated driver."""
+        if current_driver.role != UserRole.DRIVER:
+            raise UnauthorizedTripAccessError("Requires active driver account.")
+        driver_profile = await self.driver_repo.get_by_user_id(current_driver.id)
+        if driver_profile is None:
+            return TripListResponse(items=[], total=0, limit=limit, offset=offset)
+        items, total = await self.trip_repo.list_trips(
+            driver_profile_id=driver_profile.id,
+            status=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+        return TripListResponse(
+            items=await self._hydrate_trips(items),
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     async def _validate_locked_driver_and_dependencies(
         self,
@@ -453,6 +671,23 @@ class TripService:
                     f"Trip in '{trip.status.value}' state cannot be accepted."
                 )
 
+            if dispatch.offer_expires_at is not None and dispatch.offer_expires_at <= now:
+                raise InvalidDispatchForTripError("Dispatch offer has expired.")
+
+            from app.modules.dispatch.models import DispatchAttemptOutcome
+
+            open_attempt = await self.dispatch_repo.get_open_offered_attempt_for_update(
+                dispatch.id, driver_profile_id=driver_profile.id
+            )
+            if open_attempt is None:
+                prior_attempt = await self.dispatch_repo.get_attempt_for_ride_driver(
+                    ride.id, driver_profile.id
+                )
+                if prior_attempt is not None:
+                    raise InvalidDispatchForTripError(
+                        "Offer has already been responded to or expired."
+                    )
+
             await self._validate_locked_driver_and_dependencies(
                 current_user=current_user,
                 driver_profile=driver_profile,
@@ -463,6 +698,12 @@ class TripService:
             )
 
             await self.trip_repo.mark_accepted(trip, accepted_at=now)
+            if open_attempt is not None:
+                await self.dispatch_repo.mark_attempt_outcome(
+                    open_attempt,
+                    outcome=DispatchAttemptOutcome.ACCEPTED,
+                    responded_at=now,
+                )
             await self.session.flush()
             await self.session.refresh(trip)
             from app.modules.notifications.events import emit_driver_assigned_in_tx
@@ -473,6 +714,7 @@ class TripService:
                 trip_id=trip.id,
                 ride_id=trip.ride_request_id,
             )
+            result = await self._hydrate_trip(trip)
 
         logger.info(
             "Driver accepted trip id=%s driver_profile_id=%s ride_id=%s",
@@ -480,7 +722,7 @@ class TripService:
             trip.driver_profile_id,
             trip.ride_request_id,
         )
-        return TripRead.model_validate(trip)
+        return result
 
     async def start_trip(
         self,
@@ -558,6 +800,7 @@ class TripService:
                 driver_user_id=driver_profile.user_id,
                 trip_id=trip.id,
             )
+            result = await self._hydrate_trip(trip)
 
         logger.info(
             "Driver started trip id=%s driver_profile_id=%s ride_id=%s",
@@ -565,7 +808,7 @@ class TripService:
             trip.driver_profile_id,
             trip.ride_request_id,
         )
-        return TripRead.model_validate(trip)
+        return result
 
     async def complete_trip(
         self,
@@ -670,6 +913,7 @@ class TripService:
                 total_amount_paise=finalized_fare.total_amount_paise,
                 currency=finalized_fare.currency,
             )
+            result = await self._hydrate_trip(trip)
 
         logger.info(
             "Driver completed trip id=%s driver_profile_id=%s ride_id=%s",
@@ -687,7 +931,7 @@ class TripService:
                 "status": "completed",
             },
         )
-        return TripRead.model_validate(trip)
+        return result
 
     async def cancel_trip(
         self,
@@ -769,6 +1013,18 @@ class TripService:
             )
 
             if dispatch.status in (DispatchStatus.SEARCHING, DispatchStatus.MATCHED):
+                from app.modules.dispatch.models import DispatchAttemptOutcome
+
+                open_attempt = await self.dispatch_repo.get_open_offered_attempt_for_update(
+                    dispatch.id
+                )
+                if open_attempt is not None:
+                    await self.dispatch_repo.mark_attempt_outcome(
+                        open_attempt,
+                        outcome=DispatchAttemptOutcome.CANCELLED,
+                        responded_at=now,
+                        reason=reason or "Trip cancelled",
+                    )
                 await self.dispatch_repo.mark_cancelled(
                     dispatch,
                     cancelled_at=now,
@@ -800,6 +1056,7 @@ class TripService:
                 trip_id=trip.id,
                 reason=reason,
             )
+            result = await self._hydrate_trip(trip)
 
         logger.info(
             "Cancelled trip id=%s driver_profile_id=%s ride_id=%s",
@@ -818,7 +1075,7 @@ class TripService:
                 "reason": trip.cancellation_reason,
             },
         )
-        return TripRead.model_validate(trip)
+        return result
 
 
 async def cancel_active_trip_for_cascade(

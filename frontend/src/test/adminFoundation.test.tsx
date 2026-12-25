@@ -193,91 +193,106 @@ describe("M13.2A Admin Foundation, Dashboard & Profile", () => {
         });
       }
       if (url.endsWith("/admin/payouts/pending")) {
-        return makeResponse(config, 200, [
-          {
-            id: "po-1",
-            driver_profile_id: "drv-1",
-            payout_method_id: "pm-1",
-            initiated_by_user_id: "usr-drv-1",
-            approved_by_user_id: null,
-            provider: "bank_transfer",
-            status: "pending",
-            amount_paise: 100000,
-            currency: "INR",
-            gateway_payout_id: null,
-            manual_review_required: false,
-            approved_at: null,
-            paid_at: null,
-            failed_at: null,
-            reversed_at: null,
-            failure_reason: null,
-            created_at: "2026-12-15T10:00:00Z",
-            updated_at: "2026-12-15T10:00:00Z",
-          },
-          {
-            id: "po-2",
-            driver_profile_id: "drv-2",
-            payout_method_id: "pm-2",
-            initiated_by_user_id: "usr-drv-2",
-            approved_by_user_id: null,
-            provider: "fake",
-            status: "pending",
-            amount_paise: 50000,
-            currency: "INR",
-            gateway_payout_id: null,
-            manual_review_required: false,
-            approved_at: null,
-            paid_at: null,
-            failed_at: null,
-            reversed_at: null,
-            failure_reason: null,
-            created_at: "2026-12-15T10:05:00Z",
-            updated_at: "2026-12-15T10:05:00Z",
-          },
-        ]);
+        return makeResponse(config, 200, {
+          items: [
+            {
+              id: "po-1",
+              driver_profile_id: "drv-1",
+              payout_method_id: "pm-1",
+              initiated_by_user_id: "usr-drv-1",
+              approved_by_user_id: null,
+              provider: "bank_transfer",
+              status: "pending",
+              amount_paise: 100000,
+              currency: "INR",
+              gateway_payout_id: null,
+              manual_review_required: false,
+              approved_at: null,
+              paid_at: null,
+              failed_at: null,
+              reversed_at: null,
+              failure_reason: null,
+              created_at: "2026-12-15T10:00:00Z",
+              updated_at: "2026-12-15T10:00:00Z",
+            },
+            {
+              id: "po-2",
+              driver_profile_id: "drv-2",
+              payout_method_id: "pm-2",
+              initiated_by_user_id: "usr-drv-2",
+              approved_by_user_id: null,
+              provider: "fake",
+              status: "pending",
+              amount_paise: 50000,
+              currency: "INR",
+              gateway_payout_id: null,
+              manual_review_required: false,
+              approved_at: null,
+              paid_at: null,
+              failed_at: null,
+              reversed_at: null,
+              failure_reason: null,
+              created_at: "2026-12-15T10:05:00Z",
+              updated_at: "2026-12-15T10:05:00Z",
+            },
+          ],
+          total: 2,
+          limit: 50,
+          offset: 0,
+        });
       }
       if (url.endsWith("/admin/reconciliation/discrepancies")) {
-        return makeResponse(config, 200, [
-          {
-            id: "disc-1",
-            discrepancy_code: "missing_earning",
-            severity: "high",
-            status: "open",
-            entity_type: "payment",
-            entity_id: "pay-1",
-            dedupe_key: "k1",
-            occurrence_count: 1,
-            first_detected_run_id: "run-1",
-            last_detected_run_id: "run-1",
-            expected_amount_paise: 10000,
-            actual_amount_paise: 0,
-            currency: "INR",
-            details_sanitized: {},
-            resolved_by_user_id: null,
-            resolution_action: null,
-            resolution_reason: null,
-            resolved_at: null,
-            created_at: "2026-12-15T09:00:00Z",
-            updated_at: "2026-12-15T09:00:00Z",
-          },
-        ]);
+        return makeResponse(config, 200, {
+          items: [
+            {
+              id: "disc-1",
+              discrepancy_code: "missing_earning",
+              severity: "high",
+              status: "open",
+              entity_type: "payment",
+              entity_id: "pay-1",
+              dedupe_key: "k1",
+              occurrence_count: 1,
+              first_detected_run_id: "run-1",
+              last_detected_run_id: "run-1",
+              expected_amount_paise: 10000,
+              actual_amount_paise: 0,
+              currency: "INR",
+              details_sanitized: {},
+              resolved_by_user_id: null,
+              resolution_action: null,
+              resolution_reason: null,
+              resolved_at: null,
+              created_at: "2026-12-15T09:00:00Z",
+              updated_at: "2026-12-15T09:00:00Z",
+            },
+          ],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        });
       }
       if (url.endsWith("/admin/reconciliation/runs")) {
-        return makeResponse(config, 200, [
-          {
-            id: "run-12345678",
-            run_type: "manual",
-            status: "completed",
-            triggered_by_user_id: "usr-admin-1",
-            lookback_hours: 24,
-            batch_size: 100,
-            started_at: "2026-12-15T09:00:00Z",
-            completed_at: "2026-12-15T09:01:00Z",
-            summary_counts: { matched: 42, discrepancies: 1 },
-            error_description: null,
-            created_at: "2026-12-15T09:00:00Z",
-          },
-        ]);
+        return makeResponse(config, 200, {
+          items: [
+            {
+              id: "run-12345678",
+              run_type: "manual",
+              status: "completed",
+              triggered_by_user_id: "usr-admin-1",
+              lookback_hours: 24,
+              batch_size: 100,
+              started_at: "2026-12-15T09:00:00Z",
+              completed_at: "2026-12-15T09:01:00Z",
+              summary_counts: { matched: 42, discrepancies: 1 },
+              error_description: null,
+              created_at: "2026-12-15T09:00:00Z",
+            },
+          ],
+          total: 1,
+          limit: 5,
+          offset: 0,
+        });
       }
       if (url.endsWith("/admin/notifications/summary")) {
         return makeResponse(config, 200, {
@@ -380,7 +395,7 @@ describe("M13.2A Admin Foundation, Dashboard & Profile", () => {
         url.endsWith("/admin/reconciliation/discrepancies") ||
         url.endsWith("/admin/reconciliation/runs")
       ) {
-        return makeResponse(config, 200, []);
+        return makeResponse(config, 200, { items: [], total: 0, limit: 50, offset: 0 });
       }
       if (url.endsWith("/admin/notifications/summary")) {
         return makeResponse(config, 200, {
@@ -456,7 +471,7 @@ describe("M13.2A Admin Foundation, Dashboard & Profile", () => {
 
     expect(await screen.findByText("Administrator Identity")).toBeInTheDocument();
     expect(screen.getAllByText("ops.lead@rideflow.in").length).toBeGreaterThan(0);
-    expect(screen.getByText("role=admin")).toBeInTheDocument();
+    expect(screen.getAllByText("role=admin").length).toBeGreaterThan(0);
     expect(await screen.findByText("Verified (ok)")).toBeInTheDocument();
     expect(
       screen.getByText(/PATCH \/api\/v1\/users\/me/i),

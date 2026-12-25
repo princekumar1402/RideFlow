@@ -75,15 +75,15 @@ class TestPasswordSecurity:
         assert verify_password(max_pass, hashed) is True
 
     def test_password_policy_bounds_and_no_truncation(self):
-        """Policy enforces 6-128 characters, allows spaces/Unicode, and never truncates."""
-        # Minimum 6 chars allowed (no composition requirements)
-        assert validate_password_policy("simple") == "simple"
-        assert validate_password_policy("      ") == "      "
-        assert validate_password_policy("🚕✨ride") == "🚕✨ride"
+        """Policy enforces 8-128 characters, allows spaces/Unicode, and never truncates."""
+        # Minimum 8 chars allowed (no composition requirements)
+        assert validate_password_policy("simple88") == "simple88"
+        assert validate_password_policy("        ") == "        "
+        assert validate_password_policy("🚕✨ride88") == "🚕✨ride88"
 
         # Below minimum rejected
-        with pytest.raises(ValueError, match="at least 6 characters"):
-            validate_password_policy("12345")
+        with pytest.raises(ValueError, match="at least 8 characters"):
+            validate_password_policy("1234567")
 
         # Maximum 128 chars allowed, 129 rejected (never truncated)
         exact_max = "x" * PASSWORD_MAX_LENGTH
