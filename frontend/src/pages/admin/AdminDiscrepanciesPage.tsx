@@ -91,9 +91,10 @@ export function AdminDiscrepanciesPage() {
     selectedId ?? undefined,
   );
 
-  const discrepancies = discrepanciesQuery.data ?? [];
+  const discrepancies = discrepanciesQuery.data?.items ?? [];
+  const totalDiscrepancies = discrepanciesQuery.data?.total ?? 0;
   const hasPrev = offset > 0;
-  const hasNext = discrepancies.length === PAGE_SIZE;
+  const hasNext = offset + discrepancies.length < totalDiscrepancies;
 
   const activeItem: FinancialDiscrepancyRead | undefined =
     detailQuery.data ?? discrepancies.find((d) => d.id === selectedId);

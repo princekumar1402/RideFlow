@@ -49,6 +49,7 @@ export interface RideRequestCreate {
   dropoff_longitude: number;
   ride_type: RideType;
   passenger_count: number;
+  fare_quote_id?: string | null;
 }
 
 export interface RideCancelRequest {
@@ -66,6 +67,7 @@ export interface RideRequestRead {
   dropoff_longitude: number;
   ride_type: RideType;
   passenger_count: number;
+  fare_quote_id?: string | null;
   status: RideRequestStatus;
   requested_at: string;
   expires_at: string;
@@ -74,6 +76,13 @@ export interface RideRequestRead {
   expired_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface RideActiveRead extends RideRequestRead {
+  dispatch_id?: string | null;
+  dispatch_status?: DispatchStatus | null;
+  trip_id?: string | null;
+  trip_status?: TripStatus | null;
 }
 
 export interface RideRequestListResponse {
@@ -125,6 +134,19 @@ export interface DispatchRead {
   cancelled_at: string | null;
   cancellation_reason: string | null;
   notes: string | null;
+  offer_expires_at?: string | null;
+  attempt_count?: number | null;
+  pickup_address?: string | null;
+  pickup_latitude?: number | null;
+  pickup_longitude?: number | null;
+  dropoff_address?: string | null;
+  dropoff_latitude?: number | null;
+  dropoff_longitude?: number | null;
+  ride_type?: RideType | null;
+  passenger_count?: number | null;
+  passenger_name?: string | null;
+  estimated_fare_paise?: number | null;
+  estimated_distance_meters?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -152,8 +174,32 @@ export interface TripRead {
   completed_at: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;
+  pickup_address?: string | null;
+  pickup_latitude?: number | null;
+  pickup_longitude?: number | null;
+  dropoff_address?: string | null;
+  dropoff_latitude?: number | null;
+  dropoff_longitude?: number | null;
+  ride_type?: RideType | null;
+  passenger_count?: number | null;
+  driver_name?: string | null;
+  vehicle_make?: string | null;
+  vehicle_model?: string | null;
+  vehicle_color?: string | null;
+  vehicle_license_plate?: string | null;
+  vehicle_type?: string | null;
+  passenger_name?: string | null;
+  estimated_fare_paise?: number | null;
+  final_fare_paise?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface TripListResponse {
+  items: TripRead[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export type WsTicketPurpose =
@@ -189,6 +235,8 @@ export interface TripDriverLocationRead {
   freshness_status: LocationFreshness;
   source: LocationSource;
   realtime_available: boolean;
+  eta_seconds?: number | null;
+  remaining_distance_meters?: number | null;
 }
 
 export type TripTrackingWsFrame =
@@ -205,6 +253,8 @@ export type TripTrackingWsFrame =
       recorded_at: string;
       updated_at: string;
       freshness_status: "live";
+      eta_seconds?: number | null;
+      remaining_distance_meters?: number | null;
     }
   | {
       type: "trip_status";
@@ -304,6 +354,19 @@ export interface PaymentRead {
 }
 
 export interface PaymentInitiateResponse {
+  payment: PaymentRead;
+  checkout_order_id: string | null;
+  checkout_key_id: string | null;
+}
+
+export interface PaymentVerifyRequest {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+export interface CancellationChargePayResponse {
+  cancellation_charge: CancellationChargeRead;
   payment: PaymentRead;
   checkout_order_id: string | null;
   checkout_key_id: string | null;

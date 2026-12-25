@@ -1,4 +1,5 @@
 import { apiClient } from "@/api/client";
+import type { PaginatedResponse } from "@/api/passenger/payments";
 import type {
   DriverEarningsSummaryRead,
   DriverLedgerEntryRead,
@@ -19,11 +20,10 @@ export async function getDriverEarningsSummary(): Promise<DriverEarningsSummaryR
 export async function listDriverEarningsLedger(params?: {
   limit?: number;
   offset?: number;
-}): Promise<DriverLedgerEntryRead[]> {
-  const response = await apiClient.get<DriverLedgerEntryRead[]>(
-    "/drivers/me/earnings/ledger",
-    { params },
-  );
+}): Promise<PaginatedResponse<DriverLedgerEntryRead>> {
+  const response = await apiClient.get<
+    PaginatedResponse<DriverLedgerEntryRead>
+  >("/drivers/me/earnings/ledger", { params });
   return response.data;
 }
 
@@ -81,8 +81,8 @@ export async function requestDriverPayout(
 export async function listDriverPayouts(params?: {
   limit?: number;
   offset?: number;
-}): Promise<DriverPayoutRead[]> {
-  const response = await apiClient.get<DriverPayoutRead[]>(
+}): Promise<PaginatedResponse<DriverPayoutRead>> {
+  const response = await apiClient.get<PaginatedResponse<DriverPayoutRead>>(
     "/drivers/me/payouts",
     { params },
   );

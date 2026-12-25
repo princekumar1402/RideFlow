@@ -748,7 +748,7 @@ describe("M12.4A Driver Shell, Onboarding, Vehicles & Profile", () => {
 
     expect(await screen.findByText("KA01-2020-0012345")).toBeInTheDocument();
     expect(
-      screen.getByText(/Password change and password reset endpoints are not implemented/i),
+      screen.getByText("Account Security & Verification"),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Deactivate Account" }));

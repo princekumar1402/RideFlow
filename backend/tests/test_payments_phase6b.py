@@ -226,6 +226,23 @@ async def _cleanup(
                 )
                 await session.execute(delete(Trip).where(Trip.id.in_(trip_ids)))
             if user_ids:
+                await session.execute(
+                    text(
+                        "ALTER TABLE financial_audit_logs DISABLE TRIGGER trg_financial_audit_logs_immutable"
+                    )
+                )
+                try:
+                    await session.execute(
+                        delete(FinancialAuditLog).where(
+                            FinancialAuditLog.admin_user_id.in_(user_ids)
+                        )
+                    )
+                finally:
+                    await session.execute(
+                        text(
+                            "ALTER TABLE financial_audit_logs ENABLE TRIGGER trg_financial_audit_logs_immutable"
+                        )
+                    )
                 ride_ids_subq = select(RideRequest.id).where(
                     RideRequest.passenger_id.in_(user_ids)
                 )
@@ -380,7 +397,7 @@ async def test_admin_reconciliation_rbac_and_inspection_apis() -> None:
                 headers=_headers(adm_tok),
             )
             assert runs_list.status_code == 200
-            assert any(row["id"] == str(run_id) for row in runs_list.json())
+            assert any(row["id"] == str(run_id) for row in runs_list.json()["items"])
 
             run_det = await client.get(
                 f"/api/v1/admin/reconciliation/runs/{run_id}",
@@ -395,7 +412,7 @@ async def test_admin_reconciliation_rbac_and_inspection_apis() -> None:
                 headers=_headers(adm_tok),
             )
             assert discs.status_code == 200
-            matching = [d for d in discs.json() if d["entity_id"] == str(t.id)]
+            matching = [d for d in discs.json()["items"] if d["entity_id"] == str(t.id)]
             assert len(matching) == 1
             disc_id = matching[0]["id"]
 
@@ -640,7 +657,7 @@ async def test_resolution_repairs_confirm_dismiss_idempotency_and_audit() -> Non
                     "/api/v1/admin/reconciliation/discrepancies?disc_status=open",
                     headers=_headers(adm_tok),
                 )
-            ).json()
+            ).json()["items"]
             earn_disc = next(
                 d
                 for d in discs
@@ -754,10 +771,14 @@ async def test_resolution_repairs_confirm_dismiss_idempotency_and_audit() -> Non
                 headers=_headers(adm_tok),
             )
             assert logs.status_code == 200
-            assert len(logs.json()) == 3
+            all_logs = logs.json()["items"]
+            assert logs.json()["total"] == 4
+            assert len(all_logs) == 4
+            assert sum(1 for r in all_logs if r["action"] == "trigger_reconciliation_run") == 1
+            assert sum(1 for r in all_logs if r["action"] == "resolve_discrepancy") == 3
             assert all(
                 row["entity_id"] != str(miss_pay_disc["id"]) or row["after_state"]["status"] == "dismissed"
-                for row in logs.json()
+                for row in all_logs
             )
 
             async with async_session_factory() as session:
@@ -767,7 +788,7 @@ async def test_resolution_repairs_confirm_dismiss_idempotency_and_audit() -> Non
                 assert recon.is_consistent is True
 
                 # Audit log DB immutability verified directly
-                log_id = uuid.UUID(logs.json()[0]["id"])
+                log_id = uuid.UUID(logs.json()["items"][0]["id"])
                 with pytest.raises(DBAPIError, match="append-only"):
                     await session.execute(
                         update(FinancialAuditLog)
@@ -889,7 +910,7 @@ async def test_separation_of_duties_on_payout_and_adjustment_drift() -> None:
                     "/api/v1/admin/reconciliation/discrepancies?disc_status=open",
                     headers=_headers(adm_b_tok),
                 )
-            ).json()
+            ).json()["items"]
             po_disc = next(d for d in discs if d["entity_id"] == str(po.id))
             bal_disc = next(
                 d
@@ -1111,7 +1132,7 @@ async def test_concurrent_same_key_and_different_key_resolution_and_positive_con
                     "/api/v1/admin/reconciliation/discrepancies?disc_status=open",
                     headers=_headers(adm_tok),
                 )
-            ).json()
+            ).json()["items"]
             disc_same = next(
                 d
                 for d in discs

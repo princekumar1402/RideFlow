@@ -94,6 +94,17 @@ async def _cleanup_users(user_ids: list[uuid.UUID]) -> None:
             await session.execute(delete(User).where(User.id == user_ids[0]) if len(user_ids) == 1 else delete(User).where(User.id.in_(user_ids)))
 
 
+@pytest.fixture(autouse=True)
+def _isolate_notification_outbox() -> None:
+    """Ensure prior test suites' un-relayed outbox events cannot starve 11D relay tests."""
+    async def _clear_outbox() -> None:
+        async with async_session_factory() as session:
+            async with session.begin():
+                await session.execute(delete(NotificationOutboxEvent))
+
+    asyncio.run(_clear_outbox())
+
+
 def test_user_notifications_ws_ticket_live_relay_isolation_and_cleanup() -> None:
     user_ids: list[uuid.UUID] = []
 
@@ -240,6 +251,8 @@ def test_user_notifications_ws_ticket_live_relay_isolation_and_cleanup() -> None
                         while not stop_event.is_set():
                             ws_client.send_json({"type": "ping"})
                             for _ in range(10):
+                                if stop_event.is_set():
+                                    return
                                 candidate = ws_client.receive_json()
                                 msg_type = candidate.get("type")
                                 if msg_type == "heartbeat":
@@ -250,7 +263,8 @@ def test_user_notifications_ws_ticket_live_relay_isolation_and_cleanup() -> None
                                     on_non_pong(candidate)
                             stop_event.wait(0.2)
                     except BaseException as exc:  # pragma: no cover - surfaced below
-                        keeper_errors.append(exc)
+                        if not stop_event.is_set():
+                            keeper_errors.append(exc)
 
                 t1 = threading.Thread(
                     target=_service_ws,
@@ -269,8 +283,20 @@ def test_user_notifications_ws_ticket_live_relay_isolation_and_cleanup() -> None
                     live_nid = client.portal.call(_enqueue_and_relay)
                 finally:
                     stop_event.set()
-                    t1.join(timeout=5.0)
-                    t2.join(timeout=5.0)
+                    t1.join(timeout=2.0)
+                    t2.join(timeout=2.0)
+                    if t1.is_alive():
+                        try:
+                            ws1.close()
+                        except Exception:
+                            pass
+                        t1.join(timeout=3.0)
+                    if t2.is_alive():
+                        try:
+                            ws2.close()
+                        except Exception:
+                            pass
+                        t2.join(timeout=3.0)
 
                 assert not t1.is_alive()
                 assert not t2.is_alive()

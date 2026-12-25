@@ -76,9 +76,10 @@ export function AdminReconciliationPage() {
   );
   const triggerMutation = useTriggerAdminReconciliationRunMutation();
 
-  const runs = runsQuery.data ?? [];
+  const runs = runsQuery.data?.items ?? [];
+  const totalRuns = runsQuery.data?.total ?? 0;
   const hasPrev = offset > 0;
-  const hasNext = runs.length === PAGE_SIZE;
+  const hasNext = offset + runs.length < totalRuns;
 
   const handleTriggerRun = async () => {
     if (triggerMutation.isPending) {

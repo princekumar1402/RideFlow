@@ -49,6 +49,7 @@ from app.modules.payments.schemas import (
     RefundCreateRequest,
     RefundRead,
 )
+from app.schemas.pagination import PaginatedResponse
 from app.modules.payments.service import (
     PaymentError,
     PaymentGatewayRejectedError,
@@ -437,6 +438,30 @@ class RefundService:
                             currency=new_refund.currency,
                             event_type="refund.initiated",
                         )
+                        from app.modules.payments.audit import (
+                            record_financial_audit_log_in_tx,
+                        )
+
+                        await record_financial_audit_log_in_tx(
+                            self.session,
+                            admin_user_id=current_user.id,
+                            action="create_online_refund",
+                            entity_type="refund",
+                            entity_id=new_refund.id,
+                            idempotency_key=f"online_refund:{current_user.id}:{idem_key}",
+                            reason=payload.reason,
+                            before_state={
+                                "payment_id": str(payment.id),
+                                "payment_status": payment.status.value,
+                                "captured_amount_paise": payment.captured_amount_paise,
+                                "refunded_amount_paise": payment.refunded_amount_paise,
+                            },
+                            after_state={
+                                "refund_id": str(new_refund.id),
+                                "amount_paise": new_refund.amount_paise,
+                                "status": new_refund.status.value,
+                            },
+                        )
                 except IntegrityError as exc:
                     raise PaymentStateConflictError(
                         "Concurrent refund creation conflict; retry request."
@@ -778,6 +803,12 @@ class RefundService:
                     "Requested cash refund exceeds remaining refundable balance."
                 )
 
+            before_state = {
+                "payment_id": str(payment.id),
+                "payment_status": payment.status.value,
+                "captured_amount_paise": payment.captured_amount_paise,
+                "refunded_amount_paise": payment.refunded_amount_paise,
+            }
             refund = Refund(
                 payment_id=payment.id,
                 trip_id=payment.trip_id,
@@ -820,6 +851,25 @@ class RefundService:
                 currency=refund.currency,
                 event_type="refund.succeeded",
             )
+            from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+            await record_financial_audit_log_in_tx(
+                self.session,
+                admin_user_id=current_user.id,
+                action="settle_cash_refund",
+                entity_type="refund",
+                entity_id=refund.id,
+                idempotency_key=f"cash_refund:{current_user.id}:{idem_key}",
+                reason=payload.reason,
+                before_state=before_state,
+                after_state={
+                    "refund_id": str(refund.id),
+                    "amount_paise": refund.amount_paise,
+                    "status": refund.status.value,
+                    "payment_status": payment.status.value,
+                    "refunded_amount_paise": payment.refunded_amount_paise,
+                },
+            )
             await self.session.flush()
             await self.session.refresh(refund)
             return RefundRead.model_validate(refund), True
@@ -850,7 +900,7 @@ class RefundService:
         payment_id: uuid.UUID,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[RefundRead]:
+    ) -> PaginatedResponse[RefundRead]:
         """List refunds for `payment_id` (owning passenger or ADMIN only)."""
         payment = await self.payment_repo.get_by_id(payment_id)
         if payment is None:
@@ -864,7 +914,89 @@ class RefundService:
             )
         bounded_limit = max(1, min(limit, 100))
         bounded_offset = max(0, offset)
-        rows = await self.refund_repo.list_for_payment(
+        rows, total = await self.refund_repo.list_for_payment_with_total(
             payment_id, limit=bounded_limit, offset=bounded_offset
         )
-        return [RefundRead.model_validate(r) for r in rows]
+        return PaginatedResponse[RefundRead](
+            items=[RefundRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+
+    async def list_passenger_refunds(
+        self,
+        *,
+        current_user: User,
+        status: RefundStatus | None = None,
+        payment_id: uuid.UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> PaginatedResponse[RefundRead]:
+        """List refunds associated with the authenticated passenger's payments."""
+        if current_user.role != UserRole.PASSENGER:
+            raise UnauthorizedPaymentAccessError(
+                "Only passengers can access passenger refund history."
+            )
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.refund_repo.list_refunds_paginated(
+            passenger_id=current_user.id,
+            status=status,
+            payment_id=payment_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+        return PaginatedResponse[RefundRead](
+            items=[RefundRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+
+    async def admin_list_refunds(
+        self,
+        *,
+        current_user: User,
+        status: RefundStatus | None = None,
+        method: PaymentMethod | None = None,
+        provider: PaymentProvider | None = None,
+        payment_id: uuid.UUID | None = None,
+        trip_id: uuid.UUID | None = None,
+        passenger_id: uuid.UUID | None = None,
+        manual_review_required: bool | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> PaginatedResponse[RefundRead]:
+        """Global Admin listing of `Refund` records with filters and pagination."""
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError(
+                "Only ADMIN users can list global refunds."
+            )
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.refund_repo.list_refunds_paginated(
+            passenger_id=passenger_id,
+            status=status,
+            method=method,
+            provider=provider,
+            payment_id=payment_id,
+            trip_id=trip_id,
+            manual_review_required=manual_review_required,
+            created_from=created_from,
+            created_to=created_to,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+        return PaginatedResponse[RefundRead](
+            items=[RefundRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )

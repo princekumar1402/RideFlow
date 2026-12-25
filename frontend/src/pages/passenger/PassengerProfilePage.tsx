@@ -10,6 +10,7 @@ import {
 import { useForm } from "react-hook-form";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
+import { AccountSecurityCard } from "@/components/auth/AccountSecurityCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -477,7 +478,13 @@ export function PassengerProfilePage() {
         </CardContent>
       </Card>
 
-      {/* Unsupported Security & Wallet Notice (Stitch) */}
+      <AccountSecurityCard
+        email={activeUser?.email}
+        emailVerifiedAt={activeUser?.email_verified_at}
+        loginPath="/login"
+      />
+
+      {/* Unsupported Wallet Notice (Deferred to M15) */}
       <section className="flex items-start gap-3 rounded-md border border-border bg-surface-subtle p-gutter-md">
         <Info
           className="mt-0.5 h-5 w-5 shrink-0 text-surface-on-subtle"
@@ -485,12 +492,10 @@ export function PassengerProfilePage() {
         />
         <div>
           <h3 className="text-label-lg text-foreground">
-            Password Change &amp; Passenger Wallet Unavailable
+            Passenger Wallet Unavailable
           </h3>
           <p className="mt-0.5 text-body-sm text-surface-on-subtle">
-            The existing FastAPI backend does not implement self-service
-            password change/reset or passenger wallet APIs. These capabilities
-            require future backend support.
+            Passenger wallet and stored payment methods are deferred to a future milestone.
           </p>
         </div>
       </section>

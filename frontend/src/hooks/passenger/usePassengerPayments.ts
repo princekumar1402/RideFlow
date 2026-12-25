@@ -1,16 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import {
+  getPaymentById,
   getRefundById,
   getTripCancellationCharge,
   getTripPayment,
   initiateTripOnlinePayment,
+  listMyPayments,
+  listMyRefunds,
   listPaymentRefunds,
+  payTripCancellationCharge,
+  verifyTripOnlinePayment,
+  type PaginatedResponse,
 } from "@/api/passenger/payments";
 import { passengerQueryKeys } from "@/hooks/passenger/usePassengerProfile";
 import type {
   CancellationChargeRead,
   PaymentRead,
+  PaymentVerifyRequest,
   RefundRead,
 } from "@/types/passenger";
 
@@ -66,7 +73,112 @@ export function useInitiateOnlinePaymentMutation() {
         passengerQueryKeys.tripPayment(data.payment.trip_id),
         data.payment
       );
+      void queryClient.invalidateQueries({
+        queryKey: ["passenger", "payments"],
+      });
     },
+  });
+}
+
+export function useVerifyOnlinePaymentMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      tripId,
+      payload,
+    }: {
+      tripId: string;
+      payload: PaymentVerifyRequest;
+    }) => verifyTripOnlinePayment(tripId, payload),
+    onSuccess: (payment) => {
+      queryClient.setQueryData(
+        passengerQueryKeys.tripPayment(payment.trip_id),
+        payment
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["passenger", "payments"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: passengerQueryKeys.tripCancellationCharge(payment.trip_id),
+      });
+    },
+  });
+}
+
+export function usePayCancellationChargeMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      tripId,
+      idempotencyKey,
+    }: {
+      tripId: string;
+      idempotencyKey: string;
+    }) => payTripCancellationCharge(tripId, idempotencyKey),
+    onSuccess: (data) => {
+      queryClient.setQueryData(
+        passengerQueryKeys.tripPayment(data.payment.trip_id),
+        data.payment
+      );
+      queryClient.setQueryData(
+        passengerQueryKeys.tripCancellationCharge(data.payment.trip_id),
+        data.cancellation_charge
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["passenger", "payments"],
+      });
+    },
+  });
+}
+
+export function useMyPaymentsQuery(
+  params: {
+    status?: string;
+    method?: string;
+    trip_id?: string;
+    created_from?: string;
+    created_to?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  enabled = true
+) {
+  return useQuery<PaginatedResponse<PaymentRead>>({
+    queryKey: passengerQueryKeys.paymentsList(params),
+    queryFn: () => listMyPayments(params),
+    enabled,
+    retry: shouldRetryPaymentQuery,
+  });
+}
+
+export function usePaymentByIdQuery(
+  paymentId: string | undefined,
+  enabled = true
+) {
+  return useQuery<PaymentRead>({
+    queryKey: passengerQueryKeys.paymentDetail(paymentId ?? ""),
+    queryFn: () => getPaymentById(paymentId!),
+    enabled: Boolean(paymentId) && enabled,
+    retry: shouldRetryPaymentQuery,
+  });
+}
+
+export function useMyRefundsQuery(
+  params: {
+    status?: string;
+    payment_id?: string;
+    created_from?: string;
+    created_to?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  enabled = true
+) {
+  return useQuery<PaginatedResponse<RefundRead>>({
+    queryKey: passengerQueryKeys.refundsList(params),
+    queryFn: () => listMyRefunds(params),
+    enabled,
+    retry: shouldRetryPaymentQuery,
   });
 }
 
@@ -74,7 +186,7 @@ export function usePaymentRefundsQuery(
   paymentId: string | undefined,
   enabled = true
 ) {
-  return useQuery<RefundRead[]>({
+  return useQuery<PaginatedResponse<RefundRead>>({
     queryKey: passengerQueryKeys.paymentRefunds(paymentId ?? ""),
     queryFn: () => listPaymentRefunds(paymentId!, { limit: 50, offset: 0 }),
     enabled: Boolean(paymentId) && enabled,

@@ -1,19 +1,26 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Info, RefreshCw, Search } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, Info, RefreshCw, Search } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { usePaymentRefundsQuery, useRefundQuery } from "@/hooks/passenger";
+import {
+  useMyRefundsQuery,
+  usePaymentRefundsQuery,
+  useRefundQuery,
+} from "@/hooks/passenger";
 import { formatInrFromPaise } from "@/lib/currency";
 import { extractApiErrorMessage } from "@/lib/validation";
 import type { RefundRead, RefundStatus } from "@/types/passenger";
+
+const PAGE_SIZE = 20;
 
 function getRefundVariant(status: RefundStatus) {
   switch (status) {
     case "succeeded":
       return "success" as const;
     case "failed":
+    case "cancelled":
       return "danger" as const;
     case "pending":
     case "processing":
@@ -49,6 +56,8 @@ export function RefundStatusPage() {
     refundIdParam ? "refund" : "payment"
   );
   const [idInput, setIdInput] = useState(refundIdParam || paymentIdParam);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [offset, setOffset] = useState(0);
 
   useEffect(() => {
     if (refundIdParam) {
@@ -59,6 +68,17 @@ export function RefundStatusPage() {
       setIdInput(paymentIdParam);
     }
   }, [paymentIdParam, refundIdParam]);
+
+  const isFilteredLookup = Boolean(paymentIdParam || refundIdParam);
+
+  const myRefundsQuery = useMyRefundsQuery(
+    {
+      status: statusFilter || undefined,
+      limit: PAGE_SIZE,
+      offset,
+    },
+    !isFilteredLookup
+  );
 
   const paymentRefundsQuery = usePaymentRefundsQuery(
     paymentIdParam || undefined,
@@ -87,33 +107,41 @@ export function RefundStatusPage() {
     ? singleRefundQuery.data
       ? [singleRefundQuery.data]
       : []
-    : (paymentRefundsQuery.data ?? []);
+    : paymentIdParam
+      ? (paymentRefundsQuery.data?.items ?? [])
+      : (myRefundsQuery.data?.items ?? []);
+
+  const totalRefunds = !isFilteredLookup
+    ? (myRefundsQuery.data?.total ?? 0)
+    : paymentIdParam
+      ? (paymentRefundsQuery.data?.total ?? refunds.length)
+      : refunds.length;
+
+  const hasPrev = !isFilteredLookup && offset > 0;
+  const hasNext = !isFilteredLookup && offset + refunds.length < totalRefunds;
 
   const isLoading = refundIdParam
     ? singleRefundQuery.isLoading
-    : paymentRefundsQuery.isLoading;
+    : paymentIdParam
+      ? paymentRefundsQuery.isLoading
+      : myRefundsQuery.isLoading;
   const activeError = refundIdParam
     ? singleRefundQuery.error
-    : paymentRefundsQuery.error;
+    : paymentIdParam
+      ? paymentRefundsQuery.error
+      : myRefundsQuery.error;
 
   return (
     <div className="flex flex-col gap-gutter-lg">
       <div>
         <h1 className="text-headline-lg text-foreground">Refund Status</h1>
         <p className="text-body-md text-secondary-text">
-          Read-only refund status lookup via{" "}
-          <span className="font-mono text-mono-sm">
-            GET /api/v1/payments/&#123;payment_id&#125;/refunds
-          </span>{" "}
-          and{" "}
-          <span className="font-mono text-mono-sm">
-            GET /api/v1/refunds/&#123;refund_id&#125;
-          </span>
-          .
+          Track your refund requests and inspect status updates by Payment ID or
+          Refund ID.
         </p>
       </div>
 
-      {/* Read-Only & Backend Constraint Notice */}
+      {/* Read-Only Notice */}
       <div
         role="status"
         className="flex items-start gap-3 rounded-md border border-border bg-surface-subtle p-gutter-md"
@@ -124,12 +152,12 @@ export function RefundStatusPage() {
         />
         <div className="text-body-sm text-surface-on-subtle">
           <p className="text-label-lg text-foreground">
-            Read-Only Refund Inspection
+            Read-Only Refund Tracking
           </p>
           <p className="mt-0.5">
             Refund initiation is restricted to RideFlow Operations/Admin
-            accounts, and no passenger-wide refund list endpoint exists. Look up
-            refunds using a Payment ID or Refund ID.
+            accounts. Refunds are only marked succeeded once confirmed by the
+            backend.
           </p>
         </div>
       </div>
@@ -193,22 +221,49 @@ export function RefundStatusPage() {
             </div>
 
             <Button type="submit">Lookup</Button>
+            {isFilteredLookup ? (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setIdInput("");
+                  setSearchParams({});
+                }}
+              >
+                Show All
+              </Button>
+            ) : null}
           </form>
         </CardContent>
       </Card>
 
       {/* Results Card */}
       <Card>
-        <CardHeader className="border-b border-border pb-3">
-          <CardTitle>Refund Records</CardTitle>
+        <CardHeader className="flex flex-col gap-3 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
+          <CardTitle>
+            {isFilteredLookup ? "Lookup Refund Records" : "My Refunds"}
+          </CardTitle>
+          {!isFilteredLookup ? (
+            <select
+              aria-label="Filter by refund status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setOffset(0);
+              }}
+              className="h-9 rounded border border-border bg-surface px-2.5 text-body-sm text-foreground"
+            >
+              <option value="">All Statuses</option>
+              <option value="pending">pending</option>
+              <option value="processing">processing</option>
+              <option value="succeeded">succeeded</option>
+              <option value="failed">failed</option>
+              <option value="cancelled">cancelled</option>
+            </select>
+          ) : null}
         </CardHeader>
-        <CardContent className="pt-gutter-md text-body-sm">
-          {!paymentIdParam && !refundIdParam ? (
-            <p className="py-6 text-center text-secondary-text">
-              Enter a Payment ID or Refund ID above, or navigate from Trip
-              Payments.
-            </p>
-          ) : isLoading ? (
+        <CardContent className="space-y-4 pt-gutter-md text-body-sm">
+          {isLoading ? (
             <div
               aria-busy="true"
               className="h-28 animate-pulse rounded bg-surface-subtle"
@@ -234,8 +289,10 @@ export function RefundStatusPage() {
                 onClick={() => {
                   if (refundIdParam) {
                     void singleRefundQuery.refetch();
-                  } else {
+                  } else if (paymentIdParam) {
                     void paymentRefundsQuery.refetch();
+                  } else {
+                    void myRefundsQuery.refetch();
                   }
                 }}
               >
@@ -243,50 +300,90 @@ export function RefundStatusPage() {
                 <span>Retry</span>
               </Button>
             </div>
-          ) : refunds.length === 0 ? (
+          ) : refunds.length === 0 && offset === 0 ? (
             <p className="py-6 text-center text-secondary-text">
-              No refund records found for this payment.
+              {isFilteredLookup
+                ? "No refund records found for this lookup."
+                : "No refund records found."}
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-border text-label-sm text-secondary-text">
-                    <th className="py-2 pr-4 font-medium">Refund ID</th>
-                    <th className="py-2 pr-4 font-medium">Status</th>
-                    <th className="py-2 pr-4 font-medium">Amount</th>
-                    <th className="py-2 pr-4 font-medium">Reason</th>
-                    <th className="py-2 font-medium">Updated</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {refunds.map((ref) => (
-                    <tr key={ref.id}>
-                      <td className="py-3 pr-4 font-mono text-mono-sm text-foreground">
-                        <div>{ref.id}</div>
-                        <div className="text-secondary-text">
-                          PAY {ref.payment_id}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-4">
-                        <Badge variant={getRefundVariant(ref.status)}>
-                          {ref.status}
-                        </Badge>
-                      </td>
-                      <td className="py-3 pr-4 tabular-nums font-medium text-foreground">
-                        {formatInrFromPaise(ref.amount_paise)}
-                      </td>
-                      <td className="py-3 pr-4 text-surface-on-subtle">
-                        {ref.reason}
-                      </td>
-                      <td className="py-3 text-secondary-text">
-                        {formatTimestamp(ref.processed_at ?? ref.updated_at)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <>
+              {refunds.length === 0 ? (
+                <p className="py-6 text-center text-secondary-text">
+                  No more refund records on this page. Use Previous to return.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-border text-label-sm text-secondary-text">
+                        <th className="py-2 pr-4 font-medium">Refund ID</th>
+                        <th className="py-2 pr-4 font-medium">Status</th>
+                        <th className="py-2 pr-4 font-medium">Amount</th>
+                        <th className="py-2 pr-4 font-medium">Reason</th>
+                        <th className="py-2 font-medium">Updated</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {refunds.map((ref) => (
+                        <tr key={ref.id}>
+                          <td className="py-3 pr-4 font-mono text-mono-sm text-foreground">
+                            <div>{ref.id}</div>
+                            <div className="text-secondary-text">
+                              PAY {ref.payment_id}
+                            </div>
+                          </td>
+                          <td className="py-3 pr-4">
+                            <Badge variant={getRefundVariant(ref.status)}>
+                              {ref.status}
+                            </Badge>
+                          </td>
+                          <td className="py-3 pr-4 tabular-nums font-medium text-foreground">
+                            {formatInrFromPaise(ref.amount_paise)}
+                          </td>
+                          <td className="py-3 pr-4 text-surface-on-subtle">
+                            {ref.reason}
+                          </td>
+                          <td className="py-3 text-secondary-text">
+                            {formatTimestamp(ref.processed_at ?? ref.updated_at)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {!isFilteredLookup ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                  <span className="text-xs text-secondary-text">
+                    Showing {refunds.length} of {totalRefunds} refunds
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={!hasPrev}
+                      onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                    >
+                      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                      <span>Previous</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={!hasNext}
+                      onClick={() => setOffset(offset + PAGE_SIZE)}
+                    >
+                      <span>Next</span>
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </>
           )}
         </CardContent>
       </Card>

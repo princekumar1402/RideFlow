@@ -368,7 +368,7 @@ export function useTripTrackingWs({
           if (incomingTs !== null) {
             latestLocationTsRef.current = incomingTs;
           }
-          const nextLoc: TripDriverLocationRead = {
+          const nextLocBase: TripDriverLocationRead = {
             trip_id: frame.trip_id,
             driver_profile_id: frame.driver_profile_id,
             latitude: frame.latitude,
@@ -382,10 +382,24 @@ export function useTripTrackingWs({
             source: "redis",
             realtime_available: true,
           };
-          setLiveLocation(nextLoc);
-          queryClient.setQueryData(
+          setLiveLocation((prev) => ({
+            ...nextLocBase,
+            eta_seconds: frame.eta_seconds ?? prev?.eta_seconds ?? null,
+            remaining_distance_meters:
+              frame.remaining_distance_meters ??
+              prev?.remaining_distance_meters ??
+              null,
+          }));
+          queryClient.setQueryData<TripDriverLocationRead | undefined>(
             passengerQueryKeys.tripDriverLocation(tripId),
-            nextLoc
+            (prev) => ({
+              ...nextLocBase,
+              eta_seconds: frame.eta_seconds ?? prev?.eta_seconds ?? null,
+              remaining_distance_meters:
+                frame.remaining_distance_meters ??
+                prev?.remaining_distance_meters ??
+                null,
+            })
           );
           return;
         }

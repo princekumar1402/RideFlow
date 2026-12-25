@@ -7,7 +7,7 @@ and dispatch lifecycle management.
 
 from datetime import datetime
 import math
-from typing import Any
+from typing import Any, Literal
 import uuid
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -169,3 +169,45 @@ class DispatchRead(BaseModel):
     notes: str | None
     created_at: datetime
     updated_at: datetime
+    pickup_address: str | None = None
+    pickup_latitude: float | None = None
+    pickup_longitude: float | None = None
+    dropoff_address: str | None = None
+    dropoff_latitude: float | None = None
+    dropoff_longitude: float | None = None
+    ride_type: RideType | None = None
+    passenger_count: int | None = None
+    passenger_name: str | None = None
+    estimated_fare_paise: int | None = None
+    estimated_distance_meters: float | None = None
+    offer_expires_at: datetime | None = None
+    attempt_count: int | None = None
+
+
+class DriverOfferListResponse(BaseModel):
+    """List of active unexpired dispatch offers for the authenticated driver."""
+
+    items: list[DispatchRead]
+    total: int
+
+
+class DispatchDeclineRequest(BaseModel):
+    """Optional payload when a driver declines an active dispatch offer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = None
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def check_reason(cls, value: Any) -> str | None:
+        return validate_optional_notes(value, "reason", max_len=255)
+
+
+class DispatchDeclineResponse(BaseModel):
+    """Privacy-safe response returned to the declining driver."""
+
+    dispatch_id: uuid.UUID
+    ride_request_id: uuid.UUID
+    outcome: Literal["declined"] = "declined"
+    reassignment_status: Literal["reassigned", "no_drivers_found", "expired"]

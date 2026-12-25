@@ -14,7 +14,6 @@ import { appRoutes } from "@/app/router";
 import { AuthProvider } from "@/auth/AuthContext";
 import { clearTokens, setTokenPair } from "@/auth/tokenStorage";
 import type { DispatchRead, DriverProfileRead, DriverTripRead } from "@/types/driver";
-import type { NotificationRead } from "@/types/passenger";
 
 function makeResponse<T>(
   config: InternalAxiosRequestConfig,
@@ -76,32 +75,6 @@ function makeDriverProfile(): DriverProfileRead {
     reviewed_at: "2026-02-02T10:00:00Z",
     created_at: "2026-01-15T10:00:00Z",
     updated_at: "2026-02-02T10:00:00Z",
-  };
-}
-
-function makeOfferNotification(
-  id: string,
-  dispatchId: string,
-  eventType = "dispatch.offer_created",
-): NotificationRead {
-  return {
-    id,
-    recipient_user_id: "usr-drv-1",
-    recipient_role: "driver",
-    event_type: eventType,
-    category: "dispatch",
-    priority: "high",
-    is_mandatory: false,
-    title: "New ride offer",
-    body: "You have a new dispatch offer.",
-    data: { dispatch_id: dispatchId, ride_id: "ride-84922" },
-    source_entity_type: "ride_dispatch",
-    source_entity_id: dispatchId,
-    read_at: null,
-    archived_at: null,
-    expires_at: null,
-    created_at: "2026-12-14T10:00:00Z",
-    updated_at: "2026-12-14T10:00:00Z",
   };
 }
 
@@ -173,11 +146,11 @@ describe("M12.4C Incoming Driver Ride Offers", () => {
     queryClient.clear();
   });
 
-  it("discovers unique offers from notifications, shows unavailable route/fare notice, and accepts via two-step sequence", async () => {
+  it("discovers offers from /drivers/me/offers, renders route/fare/countdown, and accepts atomically", async () => {
     const user = userEvent.setup();
     setTokenPair("drv-acc", "drv-ref");
 
-    let dispatchGetCalls = 0;
+    let offersGetCalls = 0;
     const sequence: string[] = [];
 
     apiClient.defaults.adapter = async (config) => {
@@ -217,34 +190,31 @@ describe("M12.4C Incoming Driver Ride Offers", () => {
           deficit_paise: 0,
         });
       }
+      if (url.endsWith("/drivers/me/active-trip")) {
+        return makeResponse(config, 200, null);
+      }
       if (url.endsWith("/notifications/unread-count")) {
         return makeResponse(config, 200, { unread_count: 1 });
       }
-      if (url.endsWith("/notifications")) {
-        // Duplicate notification for same dsp-5019 + a cancelled dsp-9999
+      if (url.endsWith("/drivers/me/offers") && method === "GET") {
+        offersGetCalls += 1;
         return makeResponse(config, 200, {
-          total: 3,
-          unread_count: 1,
-          limit: 20,
-          offset: 0,
+          total: 1,
           items: [
-            makeOfferNotification("n-1", "dsp-5019"),
-            makeOfferNotification("n-2", "dsp-5019"),
-            makeOfferNotification("n-3", "dsp-9999", "dispatch.offer_created"),
-            makeOfferNotification("n-4", "dsp-9999", "dispatch.cancelled"),
+            makeDispatch({
+              pickup_address: "Indiranagar 100ft Rd",
+              dropoff_address: "MG Road Metro",
+              passenger_name: "Ananya S.",
+              ride_type: "standard",
+              estimated_fare_paise: 24500,
+              estimated_distance_meters: 1450,
+              offer_expires_at: new Date(Date.now() + 25_000).toISOString(),
+            }),
           ],
         });
       }
-      if (url.endsWith("/dispatch/dsp-5019") && method === "GET") {
-        dispatchGetCalls += 1;
-        return makeResponse(config, 200, makeDispatch());
-      }
-      if (url.endsWith("/trips/from-dispatch/dsp-5019") && method === "POST") {
-        sequence.push("from-dispatch");
-        return makeResponse(config, 200, makeTrip({ status: "created" }));
-      }
-      if (url.endsWith("/trips/trip-4410/accept") && method === "POST") {
-        sequence.push("accept");
+      if (url.endsWith("/dispatch/dsp-5019/accept") && method === "POST") {
+        sequence.push("atomic-accept");
         return makeResponse(config, 200, makeTrip({ status: "accepted" }));
       }
       if (url.endsWith("/ws/tickets")) {
@@ -256,27 +226,34 @@ describe("M12.4C Incoming Driver Ride Offers", () => {
     const { router } = renderDriverDashboard();
 
     expect(await screen.findByText("Dispatch dsp-5019")).toBeInTheDocument();
-    expect(screen.getByText("1.45 km")).toBeInTheDocument();
-    expect(screen.getByText("Unavailable (not in dispatch API)")).toBeInTheDocument();
-    expect(screen.queryByText("Dispatch dsp-9999")).not.toBeInTheDocument();
-    expect(dispatchGetCalls).toBe(1);
+    expect(screen.getByText(/Indiranagar 100ft Rd/i)).toBeInTheDocument();
+    expect(screen.getByText("₹245.00")).toBeInTheDocument();
+    expect(offersGetCalls).toBe(1);
 
     await user.click(screen.getByRole("button", { name: "Accept Offer" }));
 
     await waitFor(() => {
-      expect(sequence).toEqual(["from-dispatch", "accept"]);
+      expect(sequence).toEqual(["atomic-accept"]);
       expect(router.state.location.pathname).toBe("/driver/trips/trip-4410");
     });
   });
 
-  it("disables accept for expired offers, handles 409 conflicts, recovers from partial accept failure, and dismisses locally", async () => {
+  it("disables accept for expired offers, handles 409 conflicts, and declines via POST /dispatch/{id}/decline", async () => {
     const user = userEvent.setup();
     setTokenPair("drv-acc", "drv-ref");
 
-    let fromDispatchCalls = 0;
     let acceptCalls = 0;
-    let acceptOutcome: "fail_500" | "conflict_409" | "ok" = "fail_500";
-    let callsOtherThanGet: string[] = [];
+    let declineCalls = 0;
+    let offersList = [
+      makeDispatch({
+        id: "dsp-expired",
+        offer_expires_at: new Date(Date.now() - 5_000).toISOString(),
+      }),
+      makeDispatch({
+        id: "dsp-5019",
+        offer_expires_at: new Date(Date.now() + 25_000).toISOString(),
+      }),
+    ];
 
     apiClient.defaults.adapter = async (config) => {
       const url = config.url ?? "";
@@ -315,48 +292,33 @@ describe("M12.4C Incoming Driver Ride Offers", () => {
           deficit_paise: 0,
         });
       }
+      if (url.endsWith("/drivers/me/active-trip")) {
+        return makeResponse(config, 200, null);
+      }
       if (url.endsWith("/notifications/unread-count")) {
         return makeResponse(config, 200, { unread_count: 2 });
       }
-      if (url.endsWith("/notifications")) {
+      if (url.endsWith("/drivers/me/offers") && method === "GET") {
         return makeResponse(config, 200, {
-          total: 2,
-          unread_count: 2,
-          limit: 20,
-          offset: 0,
-          items: [
-            makeOfferNotification("n-exp", "dsp-expired"),
-            makeOfferNotification("n-live", "dsp-5019"),
-          ],
+          total: offersList.length,
+          items: offersList,
         });
       }
-      if (url.endsWith("/dispatch/dsp-expired")) {
-        return makeResponse(
-          config,
-          200,
-          makeDispatch({ id: "dsp-expired", status: "expired" }),
-        );
+      if (url.endsWith("/dispatch/dsp-expired/decline") && method === "POST") {
+        declineCalls += 1;
+        offersList = offersList.filter((o) => o.id !== "dsp-expired");
+        return makeResponse(config, 200, {
+          dispatch_id: "dsp-expired",
+          ride_request_id: "ride-84922",
+          outcome: "declined",
+          reassignment_status: "expired",
+        });
       }
-      if (url.endsWith("/dispatch/dsp-5019")) {
-        return makeResponse(config, 200, makeDispatch({ id: "dsp-5019" }));
-      }
-      if (url.endsWith("/trips/from-dispatch/dsp-5019") && method === "POST") {
-        fromDispatchCalls += 1;
-        callsOtherThanGet.push("from-dispatch");
-        return makeResponse(config, 200, makeTrip({ status: "created" }));
-      }
-      if (url.endsWith("/trips/trip-4410/accept") && method === "POST") {
+      if (url.endsWith("/dispatch/dsp-5019/accept") && method === "POST") {
         acceptCalls += 1;
-        callsOtherThanGet.push("accept");
-        if (acceptOutcome === "fail_500") {
-          throw makeHttpError(config, 500, { detail: "Temporary accept error" });
-        }
-        if (acceptOutcome === "conflict_409") {
-          throw makeHttpError(config, 409, {
-            detail: "Offer already claimed by another driver.",
-          });
-        }
-        return makeResponse(config, 200, makeTrip({ status: "accepted" }));
+        throw makeHttpError(config, 409, {
+          detail: "Offer already claimed by another driver.",
+        });
       }
       if (url.endsWith("/ws/tickets")) {
         throw makeHttpError(config, 503, { detail: "WS disabled" });
@@ -371,31 +333,21 @@ describe("M12.4C Incoming Driver Ride Offers", () => {
 
     const acceptButtons = screen.getAllByRole("button", { name: "Accept Offer" });
     expect(acceptButtons[0]).toBeDisabled(); // expired
-    expect(acceptButtons[1]).toBeEnabled(); // matched
+    expect(acceptButtons[1]).toBeEnabled(); // active
 
-    // Local-only dismiss removes expired card without any backend decline call
-    const dismissButtons = screen.getAllByRole("button", {
-      name: "Dismiss (Local Only)",
+    const declineButtons = screen.getAllByRole("button", {
+      name: "Decline Offer",
     });
-    await user.click(dismissButtons[0]);
-    expect(screen.queryByText("Dispatch dsp-expired")).not.toBeInTheDocument();
-    expect(callsOtherThanGet).toEqual([]);
+    await user.click(declineButtons[0]);
+    await waitFor(() => {
+      expect(declineCalls).toBe(1);
+      expect(screen.queryByText("Dispatch dsp-expired")).not.toBeInTheDocument();
+    });
 
-    // Partial failure: from-dispatch succeeds, accept fails 500
-    await user.click(screen.getByRole("button", { name: "Accept Offer" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Temporary accept error",
-    );
-    expect(fromDispatchCalls).toBe(1);
-    expect(acceptCalls).toBe(1);
-
-    // Retry reuses createdTripId without re-calling from-dispatch; 409 conflict handled
-    acceptOutcome = "conflict_409";
     await user.click(screen.getByRole("button", { name: "Accept Offer" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Offer already claimed by another driver.",
     );
-    expect(fromDispatchCalls).toBe(1);
-    expect(acceptCalls).toBe(2);
+    expect(acceptCalls).toBe(1);
   });
 });

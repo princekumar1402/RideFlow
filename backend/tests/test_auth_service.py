@@ -70,7 +70,7 @@ class TestAuthServiceRegistration:
         """Passengers and Drivers register cleanly with Argon2id hashed passwords."""
         p_email = _test_email("passenger")
         d_email = _test_email("driver")
-        raw_pw = "simple"  # exact 6-char minimum, no uppercase/digits/specials
+        raw_pw = "simple88"  # exact 8-char minimum, no uppercase/digits/specials
 
         try:
             async with async_session_factory() as session:
@@ -145,8 +145,8 @@ class TestAuthServiceRegistration:
             assert u2.email == max_email.lower()
 
             # Too short (<6) and too long (>128) must be rejected without truncation
-            with pytest.raises(ValidationError, match="at least 6 characters"):
-                UserRegisterRequest(email=_test_email("short"), password="12345")
+            with pytest.raises(ValidationError, match="at least 8 characters"):
+                UserRegisterRequest(email=_test_email("short"), password="1234567")
             with pytest.raises(ValidationError, match="must not exceed 128 characters"):
                 UserRegisterRequest(email=_test_email("toolong"), password="a" * 129)
         finally:
@@ -563,8 +563,8 @@ class TestAdminBootstrap:
             async with async_session_factory() as session:
                 with pytest.raises(AdminBootstrapError, match="Invalid admin email"):
                     await bootstrap_admin(session, email="not-an-email", password="valid-passphrase")
-                with pytest.raises(AdminBootstrapError, match="at least 6 characters"):
-                    await bootstrap_admin(session, email=user_email, password="12345")
+                with pytest.raises(AdminBootstrapError, match="at least 8 characters"):
+                    await bootstrap_admin(session, email=user_email, password="1234567")
 
             # Create a regular passenger
             async with async_session_factory() as session:

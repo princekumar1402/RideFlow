@@ -207,6 +207,23 @@ async def _cleanup(
                     delete(DriverProfile).where(DriverProfile.id.in_(driver_ids))
                 )
             if user_ids:
+                await session.execute(
+                    text(
+                        "ALTER TABLE financial_audit_logs DISABLE TRIGGER trg_financial_audit_logs_immutable"
+                    )
+                )
+                try:
+                    await session.execute(
+                        delete(FinancialAuditLog).where(
+                            FinancialAuditLog.admin_user_id.in_(user_ids)
+                        )
+                    )
+                finally:
+                    await session.execute(
+                        text(
+                            "ALTER TABLE financial_audit_logs ENABLE TRIGGER trg_financial_audit_logs_immutable"
+                        )
+                    )
                 await session.execute(delete(User).where(User.id.in_(user_ids)))
 
 

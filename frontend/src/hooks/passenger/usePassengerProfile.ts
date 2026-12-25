@@ -25,10 +25,14 @@ export const passengerQueryKeys = {
     ["passenger", "notifications", "preferences"] as const,
   rides: (params?: unknown) =>
     ["passenger", "rides", params ?? "all"] as const,
+  activeRide: () => ["passenger", "rides", "active"] as const,
   ride: (rideId: string) => ["passenger", "ride", rideId] as const,
   dispatch: (rideId: string) => ["passenger", "dispatch", rideId] as const,
   fareEstimate: (params: unknown) =>
     ["passenger", "fare-estimate", params] as const,
+  activeTrip: () => ["passenger", "trips", "active"] as const,
+  trips: (params?: unknown) =>
+    ["passenger", "trips", params ?? "all"] as const,
   tripByRide: (rideId: string) => ["passenger", "trip-by-ride", rideId] as const,
   trip: (tripId: string) => ["passenger", "trip", tripId] as const,
   tripDriverLocation: (tripId: string) =>
@@ -36,8 +40,14 @@ export const passengerQueryKeys = {
   tripFare: (tripId: string) => ["passenger", "trip-fare", tripId] as const,
   tripLocationHistory: (tripId: string) =>
     ["passenger", "trip-location-history", tripId] as const,
+  paymentsList: (params?: unknown) =>
+    ["passenger", "payments", "list", params ?? "all"] as const,
+  paymentDetail: (paymentId: string) =>
+    ["passenger", "payments", "detail", paymentId] as const,
   tripPayment: (tripId: string) =>
     ["passenger", "trip-payment", tripId] as const,
+  refundsList: (params?: unknown) =>
+    ["passenger", "refunds", "list", params ?? "all"] as const,
   paymentRefunds: (paymentId: string) =>
     ["passenger", "payment-refunds", paymentId] as const,
   refund: (refundId: string) => ["passenger", "refund", refundId] as const,

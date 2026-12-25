@@ -448,7 +448,12 @@ describe("M12.3D Ride History, Trip Details, Payments & Refund Status", () => {
         return makeResponse(config, 200, { unread_count: 0 });
       }
       if (url.endsWith("/payments/pay-77210/refunds")) {
-        return makeResponse(config, 200, [makeRefund()]);
+        return makeResponse(config, 200, {
+          items: [makeRefund()],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        });
       }
       throw new Error(`Unexpected call: ${url}`);
     };

@@ -55,6 +55,7 @@ class RideRequestCreate(BaseModel):
     dropoff_longitude: float
     ride_type: RideType = RideType.STANDARD
     passenger_count: int = 1
+    fare_quote_id: uuid.UUID | None = None
 
     @field_validator("pickup_address")
     @classmethod
@@ -156,6 +157,16 @@ class RideRequestRead(BaseModel):
     expired_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    fare_quote_id: uuid.UUID | None = None
+
+
+class RideActiveRead(RideRequestRead):
+    """Active ride discovery response with linked dispatch and trip identifiers."""
+
+    dispatch_id: uuid.UUID | None = None
+    dispatch_status: str | None = None
+    trip_id: uuid.UUID | None = None
+    trip_status: str | None = None
 
 
 class RideRequestListResponse(BaseModel):

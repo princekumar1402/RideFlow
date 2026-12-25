@@ -192,7 +192,13 @@ describe("M13.2C Admin Payout & Financial Reconciliation", () => {
       }
       if (url.endsWith("/admin/payouts/pending") && method === "GET") {
         const offset = Number((config.params as { offset?: number } | undefined)?.offset ?? 0);
-        return makeResponse(config, 200, offset >= 20 ? [] : payouts);
+        const page = offset >= 20 ? [] : payouts;
+        return makeResponse(config, 200, {
+          items: page,
+          total: 25,
+          limit: 20,
+          offset,
+        });
       }
       if (url.endsWith("/admin/payouts/po-1") && method === "GET") {
         return makeResponse(config, 200, payouts[0]);
@@ -216,7 +222,7 @@ describe("M13.2C Admin Payout & Financial Reconciliation", () => {
     renderAdminRoute("/admin/payouts");
 
     expect(await screen.findByText("Page Total: ₹30,000.00")).toBeInTheDocument();
-    expect(screen.getByText("Pending Payout Queue Only")).toBeInTheDocument();
+    expect(screen.getByText("Offline Bank-Batch Settlement")).toBeInTheDocument();
 
     // Pagination to empty page 2 retains Previous
     await user.click(screen.getByRole("button", { name: /next/i }));
@@ -266,9 +272,9 @@ describe("M13.2C Admin Payout & Financial Reconciliation", () => {
         }
         const params = (config.params ?? {}) as { run_status?: string };
         if (params.run_status === "failed") {
-          return makeResponse(config, 200, []);
+          return makeResponse(config, 200, { items: [], total: 0, limit: 20, offset: 0 });
         }
-        return makeResponse(config, 200, [makeRun(1)]);
+        return makeResponse(config, 200, { items: [makeRun(1)], total: 1, limit: 20, offset: 0 });
       }
       if (url.endsWith("/admin/reconciliation/runs") && method === "POST") {
         return makeResponse(config, 200, {
@@ -332,7 +338,12 @@ describe("M13.2C Admin Payout & Financial Reconciliation", () => {
         return makeResponse(config, 200, { status: "ok", user_id: "usr-admin-1", role: "admin" });
       }
       if (url.endsWith("/admin/reconciliation/discrepancies") && method === "GET") {
-        return makeResponse(config, 200, [makeDiscrepancy(1)]);
+        return makeResponse(config, 200, {
+          items: [makeDiscrepancy(1)],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        });
       }
       if (
         url.endsWith("/admin/reconciliation/discrepancies/disc-1") &&

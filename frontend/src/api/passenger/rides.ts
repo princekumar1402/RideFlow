@@ -1,5 +1,6 @@
 import { apiClient } from "@/api/client";
 import type {
+  RideActiveRead,
   RideCancelRequest,
   RideRequestCreate,
   RideRequestListResponse,
@@ -17,6 +18,11 @@ export async function createRideRequest(
   payload: RideRequestCreate
 ): Promise<RideRequestRead> {
   const response = await apiClient.post<RideRequestRead>("/rides", payload);
+  return response.data;
+}
+
+export async function getActiveRideRequest(): Promise<RideActiveRead | null> {
+  const response = await apiClient.get<RideActiveRead | null>("/rides/active");
   return response.data;
 }
 

@@ -206,7 +206,10 @@ describe("M12.3A Passenger API Clients, Layout & Profile Page", () => {
     expect(screen.getByDisplayValue("Near Gate 2")).toBeInTheDocument();
     expect(screen.getByLabelText("Notifications (2 unread)")).toBeInTheDocument();
     expect(
-      screen.getByText("Password Change & Passenger Wallet Unavailable")
+      screen.getByText("Account Security & Verification")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Passenger Wallet Unavailable")
     ).toBeInTheDocument();
 
     // Client-side validation: invalid E.164 phone

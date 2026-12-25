@@ -33,6 +33,8 @@ from app.modules.users.schemas import (
     PassengerProfileRead,
     PassengerProfileUpdate,
     PassengerProfileUpsert,
+    UserRead,
+    UserSelfUpdateRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,6 +107,24 @@ class UserService:
             raise PhoneNumberAlreadyExistsError(
                 "Phone number is already registered to another profile."
             )
+
+    async def update_current_user(
+        self,
+        user: User,
+        payload: UserSelfUpdateRequest,
+    ) -> UserRead:
+        """Update permitted self-service user identity fields (`full_name` only)."""
+        async with self._transaction():
+            db_user = await self.user_repo.get_by_id_for_update(user.id)
+            if db_user is None:
+                raise UnauthorizedRoleError("User account not found.")
+            if "full_name" in payload.model_fields_set:
+                db_user.full_name = payload.full_name
+            await self.session.flush()
+            await self.session.refresh(db_user)
+
+        logger.info("Updated user identity id=%s", user.id)
+        return UserRead.model_validate(db_user)
 
     async def get_passenger_profile(self, user: User) -> PassengerProfileRead:
         """Retrieve the authenticated passenger's profile."""
@@ -218,6 +238,7 @@ class UserService:
             db_user = await self.user_repo.get_by_id_for_update(user.id)
             if db_user is not None and db_user.is_active:
                 db_user.is_active = False
+                db_user.token_version += 1
                 await self.token_repo.revoke_all_for_user(db_user.id, revoked_at=now)
                 if db_user.role == UserRole.DRIVER:
                     driver_meta = await self.driver_repo.get_by_user_id(db_user.id)
@@ -261,10 +282,23 @@ class UserService:
                             driver_profile.availability_status = (
                                 DriverAvailabilityStatus.OFFLINE
                             )
+                            await self.session.flush()
                         if (
                             active_drv_disp is not None
                             and active_drv_disp.driver_profile_id == driver_meta.id
                         ):
+                            from app.modules.dispatch.models import DispatchAttemptOutcome
+
+                            open_attempt = await self.dispatch_repo.get_open_offered_attempt_for_update(
+                                active_drv_disp.id
+                            )
+                            if open_attempt is not None:
+                                await self.dispatch_repo.mark_attempt_outcome(
+                                    open_attempt,
+                                    outcome=DispatchAttemptOutcome.CANCELLED,
+                                    responded_at=now,
+                                    reason="Driver account deactivated",
+                                )
                             await self.dispatch_repo.mark_cancelled(
                                 active_drv_disp,
                                 cancelled_at=now,
@@ -307,6 +341,18 @@ class UserService:
                             )
                         )
                         if active_disp is not None:
+                            from app.modules.dispatch.models import DispatchAttemptOutcome
+
+                            open_attempt = await self.dispatch_repo.get_open_offered_attempt_for_update(
+                                active_disp.id
+                            )
+                            if open_attempt is not None:
+                                await self.dispatch_repo.mark_attempt_outcome(
+                                    open_attempt,
+                                    outcome=DispatchAttemptOutcome.CANCELLED,
+                                    responded_at=now,
+                                    reason="Passenger account deactivated",
+                                )
                             await self.dispatch_repo.mark_cancelled(
                                 active_disp,
                                 cancelled_at=now,

@@ -13,11 +13,16 @@ from fastapi import FastAPI, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.core.redis import close_redis, init_redis
+from app.core.security_headers import (
+    RequestCorrelationMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.database.session import close_db_connection
 from app.modules.notifications.manager import notification_connection_manager
 from app.modules.tracking.manager import trip_connection_manager
@@ -26,7 +31,7 @@ from app.api.v1.router import api_router
 logger = logging.getLogger(__name__)
 
 # Configure structured logging before the app starts.
-configure_logging()
+configure_logging(log_format=settings.LOG_FORMAT)
 
 
 @asynccontextmanager
@@ -62,12 +67,18 @@ app = FastAPI(
         "RideFlow is a ride-hailing and driver-dispatch platform. "
         "This is the core backend REST API."
     ),
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    docs_url="/docs" if settings.is_production_docs_enabled else None,
+    redoc_url="/redoc" if settings.is_production_docs_enabled else None,
+    openapi_url="/openapi.json" if settings.is_production_docs_enabled else None,
     lifespan=lifespan,
 )
 
+# Middleware wraps outermost-last:
+# Request -> RequestCorrelation -> SecurityHeaders -> CORS -> TrustedHost -> App
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=settings.effective_allowed_hosts,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.parsed_allowed_origins,
@@ -82,6 +93,8 @@ app.add_middleware(
         "X-Requested-With",
     ],
 )
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RequestCorrelationMiddleware)
 
 # ---------------------------------------------------------------------------
 # Custom RequestValidationError handler: sanitize non-finite floats (NaN/Inf)

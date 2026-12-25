@@ -8,7 +8,9 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from app.modules.rides.models import RideType
 from app.modules.trips.models import TripStatus
+from app.modules.vehicles.models import VehicleType
 from app.utils.validators import validate_optional_notes
 
 
@@ -43,3 +45,29 @@ class TripRead(BaseModel):
     cancellation_reason: str | None
     created_at: datetime
     updated_at: datetime
+    pickup_address: str | None = None
+    pickup_latitude: float | None = None
+    pickup_longitude: float | None = None
+    dropoff_address: str | None = None
+    dropoff_latitude: float | None = None
+    dropoff_longitude: float | None = None
+    ride_type: RideType | None = None
+    passenger_count: int | None = None
+    driver_name: str | None = None
+    vehicle_make: str | None = None
+    vehicle_model: str | None = None
+    vehicle_color: str | None = None
+    vehicle_license_plate: str | None = None
+    vehicle_type: VehicleType | None = None
+    passenger_name: str | None = None
+    estimated_fare_paise: int | None = None
+    final_fare_paise: int | None = None
+
+
+class TripListResponse(BaseModel):
+    """Paginated list response for trips."""
+
+    items: list[TripRead]
+    total: int
+    limit: int
+    offset: int

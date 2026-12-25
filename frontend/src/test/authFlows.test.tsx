@@ -456,7 +456,7 @@ describe("RideFlow Frontend Authentication Flows", () => {
         url.endsWith("/admin/reconciliation/discrepancies") ||
         url.endsWith("/admin/reconciliation/runs")
       ) {
-        return makeResponse(config, 200, []);
+        return makeResponse(config, 200, { items: [], total: 0, limit: 50, offset: 0 });
       }
       if (url.endsWith("/admin/notifications/summary")) {
         return makeResponse(config, 200, {
@@ -558,7 +558,7 @@ describe("RideFlow Frontend Authentication Flows", () => {
         url.endsWith("/admin/reconciliation/discrepancies") ||
         url.endsWith("/admin/reconciliation/runs")
       ) {
-        return makeResponse(config, 200, []);
+        return makeResponse(config, 200, { items: [], total: 0, limit: 50, offset: 0 });
       }
       if (url.endsWith("/admin/notifications/summary")) {
         return makeResponse(config, 200, {

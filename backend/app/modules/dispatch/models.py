@@ -19,7 +19,9 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    SmallInteger,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -41,6 +43,16 @@ class DispatchStatus(str, enum.Enum):
     NO_DRIVERS_FOUND = "no_drivers_found"
     CANCELLED = "cancelled"
     EXPIRED = "expired"
+
+
+class DispatchAttemptOutcome(str, enum.Enum):
+    """Outcome of a single driver dispatch offer attempt."""
+
+    OFFERED = "offered"
+    DECLINED = "declined"
+    EXPIRED = "expired"
+    ACCEPTED = "accepted"
+    CANCELLED = "cancelled"
 
 
 class RideDispatch(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -96,6 +108,11 @@ class RideDispatch(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
         comment="UTC timestamp when provisional driver assignment was created",
     )
+    offer_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="UTC timestamp when current matched driver offer expires",
+    )
     cancelled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -147,6 +164,11 @@ class RideDispatch(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             unique=True,
             postgresql_where=text("status IN ('searching', 'matched')"),
         ),
+        Index(
+            "ix_ride_dispatches_matched_offer_expires_at",
+            offer_expires_at,
+            postgresql_where=text("status = 'matched' AND offer_expires_at IS NOT NULL"),
+        ),
     )
 
     def __repr__(self) -> str:
@@ -154,3 +176,78 @@ class RideDispatch(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             f"<RideDispatch id={self.id} ride_request_id={self.ride_request_id} "
             f"driver_profile_id={self.driver_profile_id} status={self.status.value}>"
         )
+
+
+class RideDispatchAttempt(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Audit and exclusion record for each driver offer attempt on a RideRequest."""
+
+    __tablename__ = "ride_dispatch_attempts"
+
+    ride_request_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ride_requests.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    dispatch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ride_dispatches.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    driver_profile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("driver_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    attempt_number: Mapped[int] = mapped_column(
+        SmallInteger,
+        nullable=False,
+    )
+    outcome: Mapped[DispatchAttemptOutcome] = mapped_column(
+        Enum(
+            DispatchAttemptOutcome,
+            name="dispatch_attempt_outcome",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+        ),
+        default=DispatchAttemptOutcome.OFFERED,
+        server_default=text("'offered'"),
+        nullable=False,
+    )
+    reason: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+    offered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    responded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "ride_request_id",
+            "driver_profile_id",
+            name="uq_ride_dispatch_attempts_ride_driver",
+        ),
+        UniqueConstraint(
+            "ride_request_id",
+            "attempt_number",
+            name="uq_ride_dispatch_attempts_ride_attempt_num",
+        ),
+        CheckConstraint(
+            "attempt_number >= 1 AND attempt_number <= 5",
+            name="attempt_number_range",
+        ),
+        Index(
+            "ix_ride_dispatch_attempts_dispatch_outcome",
+            dispatch_id,
+            outcome,
+        ),
+    )

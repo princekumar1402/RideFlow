@@ -35,10 +35,60 @@ export interface LogoutResponse {
 export interface UserRead {
   id: string;
   email: string;
+  full_name?: string | null;
   role: UserRole;
   is_active: boolean;
+  email_verified_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface UserSelfUpdateRequest {
+  full_name: string | null;
+}
+
+export interface ForgotPasswordRequest {
+  email: string;
+}
+
+export interface ForgotPasswordResponse {
+  message: string;
+}
+
+export interface ResetPasswordRequest {
+  token: string;
+  new_password: string;
+}
+
+export interface PasswordResetResponse {
+  message: string;
+}
+
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
+export interface PasswordChangeResponse {
+  message: string;
+  sessions_revoked: number;
+}
+
+export interface VerifyEmailRequest {
+  token: string;
+}
+
+export interface VerifyEmailResponse {
+  message: string;
+  email_verified_at: string;
+}
+
+export interface ResendVerificationRequest {
+  email: string;
+}
+
+export interface ResendVerificationResponse {
+  message: string;
 }
 
 export interface PassengerProfileUpsert {

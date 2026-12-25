@@ -23,10 +23,28 @@ class UserRead(BaseModel):
 
     id: uuid.UUID
     email: EmailStr
+    full_name: str | None = None
     role: UserRole
     is_active: bool
+    email_verified_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class UserSelfUpdateRequest(BaseModel):
+    """Self-service identity update payload for PATCH /api/v1/users/me."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = Field(
+        default=None,
+        description="User display/full name (2-100 characters, or null to clear)",
+    )
+
+    @field_validator("full_name")
+    @classmethod
+    def check_full_name(cls, value: str | None) -> str | None:
+        return _validate_optional_name(value, "full_name")
 
 
 class PassengerProfileUpsert(BaseModel):

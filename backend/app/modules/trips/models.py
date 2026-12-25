@@ -76,14 +76,12 @@ class Trip(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         UUID(as_uuid=True),
         ForeignKey("ride_requests.id", ondelete="CASCADE"),
         nullable=False,
-        unique=True,
         comment="Originating RideRequest ID (1:1; cascades on ride deletion)",
     )
     dispatch_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("ride_dispatches.id", ondelete="CASCADE"),
         nullable=False,
-        unique=True,
         comment="Originating MATCHED RideDispatch ID (1:1; cascades on dispatch deletion)",
     )
     passenger_id: Mapped[uuid.UUID] = mapped_column(
@@ -177,10 +175,32 @@ class Trip(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             name="cancelled_requires_timestamp",
         ),
         Index(
+            "uq_trips_ride_request_id_active",
+            ride_request_id,
+            unique=True,
+            postgresql_where=text("status <> 'cancelled'"),
+        ),
+        Index(
+            "uq_trips_dispatch_id_active",
+            dispatch_id,
+            unique=True,
+            postgresql_where=text("status <> 'cancelled'"),
+        ),
+        Index(
             "uq_trips_active_driver",
             driver_profile_id,
             unique=True,
             postgresql_where=text("status IN ('created', 'accepted', 'in_progress')"),
+        ),
+        Index(
+            "ix_trips_passenger_status",
+            passenger_id,
+            status,
+        ),
+        Index(
+            "ix_trips_driver_created_at",
+            driver_profile_id,
+            text("created_at DESC"),
         ),
     )
 

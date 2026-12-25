@@ -221,6 +221,12 @@ describe("M12.3B Passenger Dashboard, Booking, Fare & Dispatch", () => {
       if (url.endsWith("/notifications/unread-count")) {
         return makeResponse(config, 200, { unread_count: 1 });
       }
+      if (url.endsWith("/rides/active")) {
+        return makeResponse(config, 200, makeRide());
+      }
+      if (url.endsWith("/trips/active")) {
+        return makeResponse(config, 200, null);
+      }
       if (url.endsWith("/rides")) {
         const statusParam = (config.params as { status?: string } | undefined)
           ?.status;
@@ -639,17 +645,13 @@ describe("M12.3B Passenger Dashboard, Booking, Fare & Dispatch", () => {
       if (url.endsWith("/notifications/unread-count")) {
         return makeResponse(config, 200, { unread_count: 0 });
       }
+      if (url.endsWith("/rides/active")) {
+        return makeResponse(config, 200, null);
+      }
+      if (url.endsWith("/trips/active")) {
+        return makeResponse(config, 200, null);
+      }
       if (url.endsWith("/rides")) {
-        const statusParam = (config.params as { status?: string } | undefined)
-          ?.status;
-        if (statusParam === "requested") {
-          return makeResponse(config, 200, {
-            items: [],
-            total: 0,
-            limit: 1,
-            offset: 0,
-          });
-        }
         recentAttempts += 1;
         if (recentAttempts <= 2) {
           throw makeHttpError(config, 500, { detail: "Temporary rides outage." });
@@ -696,6 +698,12 @@ describe("M12.3B Passenger Dashboard, Booking, Fare & Dispatch", () => {
       }
       if (url.endsWith("/notifications/unread-count")) {
         return makeResponse(config, 200, { unread_count: 0 });
+      }
+      if (url.endsWith("/rides/active")) {
+        return makeResponse(config, 200, makeRide());
+      }
+      if (url.endsWith("/trips/active")) {
+        return makeResponse(config, 200, null);
       }
       if (method === "GET" && url.endsWith("/rides")) {
         return makeResponse(config, 200, {

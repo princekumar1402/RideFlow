@@ -81,12 +81,17 @@ class Settings(BaseSettings):
     # --- API ---
     API_V1_PREFIX: str = "/api/v1"
 
-    # --- Security & JWT (Milestone 4) ---
+    # --- Security & JWT (Milestone 4 / Milestone 14B.2 & 14B.3) ---
     SECRET_KEY: str = "change-me-before-production"
     JWT_ALGORITHM: str = "HS256"
     JWT_ISSUER: str = "rideflow"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    AUTH_PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 30
+    AUTH_EMAIL_VERIFICATION_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+    AUTH_TOKEN_RESEND_COOLDOWN_SECONDS: int = 60
+    AUTH_REQUIRE_EMAIL_VERIFICATION: bool = False
+    FRONTEND_BASE_URL: str = "http://localhost:5173"
 
     # --- Database Settings (Milestone 3) ---
     # Default uses the placeholder credentials from .env.example.
@@ -111,15 +116,52 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: str = ""
     CORS_ALLOW_CREDENTIALS: bool = False
 
+    # --- Security Hardening, Trusted Hosts & Rate Limiting (Milestone 14A) ---
+    ALLOWED_HOSTS: str = "localhost,127.0.0.1"
+    TRUSTED_PROXY_IPS: str = "127.0.0.1,::1"
+    LOG_FORMAT: str = "text"  # "text" | "json"
+    RATE_LIMIT_ENABLED: bool | None = None
+    RATE_LIMIT_AUTH_LOGIN_LIMIT: int = 10
+    RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_AUTH_REGISTER_LIMIT: int = 5
+    RATE_LIMIT_AUTH_REGISTER_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_AUTH_REFRESH_LIMIT: int = 20
+    RATE_LIMIT_AUTH_REFRESH_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_AUTH_FORGOT_PASSWORD_LIMIT: int = 5
+    RATE_LIMIT_AUTH_FORGOT_PASSWORD_WINDOW_SECONDS: int = 300
+    RATE_LIMIT_AUTH_FORGOT_PASSWORD_IP_LIMIT: int = 20
+    RATE_LIMIT_AUTH_FORGOT_PASSWORD_IP_WINDOW_SECONDS: int = 300
+    RATE_LIMIT_AUTH_RESET_PASSWORD_LIMIT: int = 10
+    RATE_LIMIT_AUTH_RESET_PASSWORD_WINDOW_SECONDS: int = 300
+    RATE_LIMIT_AUTH_CHANGE_PASSWORD_LIMIT: int = 5
+    RATE_LIMIT_AUTH_CHANGE_PASSWORD_WINDOW_SECONDS: int = 300
+    RATE_LIMIT_AUTH_VERIFY_EMAIL_LIMIT: int = 10
+    RATE_LIMIT_AUTH_VERIFY_EMAIL_WINDOW_SECONDS: int = 300
+    RATE_LIMIT_AUTH_RESEND_VERIFICATION_LIMIT: int = 5
+    RATE_LIMIT_AUTH_RESEND_VERIFICATION_WINDOW_SECONDS: int = 300
+    RATE_LIMIT_AUTH_RESEND_VERIFICATION_IP_LIMIT: int = 20
+    RATE_LIMIT_AUTH_RESEND_VERIFICATION_IP_WINDOW_SECONDS: int = 300
+    RATE_LIMIT_WS_TICKET_LIMIT: int = 30
+    RATE_LIMIT_WS_TICKET_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_FARE_ESTIMATE_LIMIT: int = 30
+    RATE_LIMIT_FARE_ESTIMATE_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_WEBHOOK_LIMIT: int = 120
+    RATE_LIMIT_WEBHOOK_WINDOW_SECONDS: int = 60
+
     # --- Ride Booking (Milestone 6) ---
     RIDE_REQUEST_TTL_MINUTES: int = 15
     RIDE_MIN_DISTANCE_METERS: float = 25.0
     RIDE_MAX_DISTANCE_METERS: float = 200_000.0
 
-    # --- Driver Dispatch & Matching (Milestone 7) ---
+    # --- Driver Dispatch & Matching (Milestone 7 & M14C.3) ---
     DISPATCH_SEARCH_RADIUS_METERS: float = 5000.0
     DISPATCH_LOCATION_MAX_AGE_MINUTES: int = 10
     DISPATCH_MAX_CANDIDATES: int = 10
+    DISPATCH_OFFER_TTL_SECONDS: int = 30
+    # Fixed database-enforced maximum is 5 (ck_ride_dispatch_attempts_attempt_number_range)
+    DISPATCH_MAX_CANDIDATE_ATTEMPTS: int = 5
+    DISPATCH_EXPIRY_WORKER_POLL_INTERVAL_SECONDS: float = 2.0
+    DISPATCH_EXPIRY_WORKER_BATCH_SIZE: int = 25
 
     # --- GPS Tracking (Milestone 9) ---
     TRACKING_REDIS_TTL_SECONDS: int = 120
@@ -181,28 +223,27 @@ class Settings(BaseSettings):
     PAYMENT_WEBHOOK_LEASE_TTL_SECONDS: int = 30
     PAYMENT_WEBHOOK_MAX_BODY_BYTES: int = 1_048_576
 
-    # --- Refunds & Cancellation Charges (Milestone 10, Phase 4) ---
+    # --- Refunds & Cancellation Charges (Milestone 10, Phase 4 / Approved M14D.2) ---
     PAYMENT_REFUND_MIN_AGE_SECONDS: int = 60
     PAYMENT_REFUND_UNCERTAIN_COOLDOWN_SECONDS: int = 60
     PAYMENT_REFUND_RECONCILE_MAX_ATTEMPTS: int = 10
     PAYMENT_REFUND_RECONCILE_BATCH_SIZE: int = 50
     PAYMENT_REFUND_RECONCILE_LEASE_TTL_SECONDS: int = 60
 
-    # PROVISIONAL / UNAPPROVED DEFAULTS — pending product & business policy approval.
-    # Do not treat these numeric values as finalized production business policy.
+    # APPROVED (M14D.2): 120s grace period; ₹50 / ₹80 / ₹100 cancellation fees.
     FARE_CANCEL_GRACE_SECONDS: int = 120
     FARE_STANDARD_CANCEL_FEE_PAISE: int = 5000
     FARE_PREMIUM_CANCEL_FEE_PAISE: int = 8000
     FARE_XL_CANCEL_FEE_PAISE: int = 10000
 
-    # --- Driver Earnings Ledger & Payouts (Milestone 10, Phase 5) ---
-    # PROVISIONAL / UNAPPROVED DEFAULTS — pending product & business policy approval.
-    # Do not enable live production payouts until commission, thresholds, and
-    # approval policies are formally signed off.
-    DRIVER_COMMISSION_BPS: int = 2000  # 20.00% provisional
+    # --- Driver Earnings Ledger & Payouts (Milestone 10, Phase 5 / M14D.2) ---
+    # APPROVED (M14D.2): 20.00% platform commission (2000 bps).
+    DRIVER_COMMISSION_BPS: int = 2000
     PAYOUT_CURRENCY: str = "INR"
+    # PROVISIONAL / PENDING: Payout minimum (₹100) and cash-deficit threshold (₹1000)
+    # remain under policy review; request_payout strictly rejects any deficit (> 0),
+    # and cash-deficit dispatch gating is NOT enforced (FIN-008).
     PAYOUT_MIN_AMOUNT_PAISE: int = 10000
-    # Reserved for future cash-ride dispatch gating; request_payout strictly rejects any deficit (> 0).
     PAYOUT_MAX_CASH_DEFICIT_PAISE: int = 100000
     PAYOUT_REQUIRE_ADMIN_APPROVAL: bool = True
     PAYOUT_PROVIDER: str | None = None  # None -> "fake" in dev/test, "disabled" in prod/staging
@@ -217,14 +258,25 @@ class Settings(BaseSettings):
     FIN_RECONCILE_DEFAULT_LOOKBACK_HOURS: int = 168
     FIN_RECONCILE_DEFAULT_BATCH_SIZE: int = 200
     FIN_RECONCILE_GRACE_SECONDS: int = 300
+    FIN_RECONCILE_WORKER_ENABLED: bool = True
+    FIN_RECONCILE_POLL_INTERVAL_SECONDS: float = 60.0
+    FIN_RECONCILE_AUDIT_INTERVAL_SECONDS: float = 300.0
+    FIN_RECONCILE_WORKER_LOCK_TTL_SECONDS: int = 120
 
-    # --- Notifications System (Milestone 11) ---
+    # --- Notifications System (Milestone 11 / Milestone 14B.1 SMTP) ---
     NOTIFICATION_EMAIL_PROVIDER: str | None = None  # None -> "fake" in dev/test, "disabled" in prod/staging
     NOTIFICATION_FAKE_EMAIL_ENABLED: bool | None = None
     NOTIFICATION_EMAIL_DELIVERY_ENABLED: bool = False  # Global kill switch; worker skips when False
     NOTIFICATION_EMAIL_ALLOW_REAL_SENDING: bool = False  # Explicit M14 activation gate
     NOTIFICATION_EMAIL_BASE_URL: str = ""
     NOTIFICATION_EMAIL_API_KEY: str = ""
+    NOTIFICATION_EMAIL_SMTP_HOST: str = ""
+    NOTIFICATION_EMAIL_SMTP_PORT: int = 587
+    NOTIFICATION_EMAIL_SMTP_USERNAME: str = ""
+    NOTIFICATION_EMAIL_SMTP_PASSWORD: str = ""
+    NOTIFICATION_EMAIL_SMTP_USE_TLS: bool = True
+    NOTIFICATION_EMAIL_SMTP_USE_SSL: bool = False
+    NOTIFICATION_EMAIL_SMTP_TIMEOUT_SECONDS: float = 10.0
     NOTIFICATION_EMAIL_FROM_ADDRESS: str = "no-reply@rideflow.example.com"
     NOTIFICATION_EMAIL_CONNECT_TIMEOUT_SECONDS: float = 5.0
     NOTIFICATION_EMAIL_READ_TIMEOUT_SECONDS: float = 10.0
@@ -319,6 +371,19 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_dispatch_settings(self) -> "Settings":
+        """Enforce database-supported bounds for DISPATCH_MAX_CANDIDATE_ATTEMPTS (1..5)."""
+        if (
+            self.DISPATCH_MAX_CANDIDATE_ATTEMPTS < 1
+            or self.DISPATCH_MAX_CANDIDATE_ATTEMPTS > 5
+        ):
+            raise ValueError(
+                "DISPATCH_MAX_CANDIDATE_ATTEMPTS must be between 1 and 5 "
+                "(bounded by ck_ride_dispatch_attempts_attempt_number_range)."
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_fare_pricing_settings(self) -> "Settings":
         """Reject invalid or negative fare pricing configuration values."""
         if len(self.FARE_CURRENCY.strip()) != 3 or not self.FARE_CURRENCY.isalpha():
@@ -386,14 +451,16 @@ class Settings(BaseSettings):
                 raise ValueError(f"{positive_field} must be >= 1.")
         if self.PAYMENT_REFUND_MIN_AGE_SECONDS < 0:
             raise ValueError("PAYMENT_REFUND_MIN_AGE_SECONDS must be >= 0.")
-        for non_neg_cancel_field in (
-            "FARE_CANCEL_GRACE_SECONDS",
+        if not (0 <= self.FARE_CANCEL_GRACE_SECONDS <= 3600):
+            raise ValueError("FARE_CANCEL_GRACE_SECONDS must be between 0 and 3600.")
+        for cancel_fee_field in (
             "FARE_STANDARD_CANCEL_FEE_PAISE",
             "FARE_PREMIUM_CANCEL_FEE_PAISE",
             "FARE_XL_CANCEL_FEE_PAISE",
         ):
-            if getattr(self, non_neg_cancel_field) < 0:
-                raise ValueError(f"{non_neg_cancel_field} must be >= 0.")
+            val = getattr(self, cancel_fee_field)
+            if val < 0 or val > 1_000_000:
+                raise ValueError(f"{cancel_fee_field} must be between 0 and 1000000 paise.")
         if self.PAYMENT_WEBHOOK_MAX_BODY_BYTES < 1024:
             raise ValueError("PAYMENT_WEBHOOK_MAX_BODY_BYTES must be >= 1024.")
 
@@ -459,6 +526,12 @@ class Settings(BaseSettings):
         ):
             if getattr(self, positive_field) < 1:
                 raise ValueError(f"{positive_field} must be >= 1.")
+        if self.FIN_RECONCILE_POLL_INTERVAL_SECONDS < 1.0:
+            raise ValueError("FIN_RECONCILE_POLL_INTERVAL_SECONDS must be >= 1.0.")
+        if self.FIN_RECONCILE_AUDIT_INTERVAL_SECONDS < 1.0:
+            raise ValueError("FIN_RECONCILE_AUDIT_INTERVAL_SECONDS must be >= 1.0.")
+        if self.FIN_RECONCILE_WORKER_LOCK_TTL_SECONDS < 10:
+            raise ValueError("FIN_RECONCILE_WORKER_LOCK_TTL_SECONDS must be >= 10.")
 
         if self.PAYOUT_FAKE_GATEWAY_ENABLED is None:
             self.PAYOUT_FAKE_GATEWAY_ENABLED = not is_prod_like
@@ -489,9 +562,24 @@ class Settings(BaseSettings):
         else:
             self.NOTIFICATION_EMAIL_PROVIDER = self.NOTIFICATION_EMAIL_PROVIDER.strip().lower()
 
-        if self.NOTIFICATION_EMAIL_PROVIDER not in {"fake", "http", "disabled"}:
+        if self.NOTIFICATION_EMAIL_PROVIDER not in {"fake", "http", "smtp", "disabled"}:
             raise ValueError(
-                "NOTIFICATION_EMAIL_PROVIDER must be 'fake', 'http', or 'disabled'."
+                "NOTIFICATION_EMAIL_PROVIDER must be 'fake', 'http', 'smtp', or 'disabled'."
+            )
+
+        if not (1 <= self.NOTIFICATION_EMAIL_SMTP_PORT <= 65535):
+            raise ValueError("NOTIFICATION_EMAIL_SMTP_PORT must be between 1 and 65535.")
+        if self.NOTIFICATION_EMAIL_SMTP_TIMEOUT_SECONDS <= 0:
+            raise ValueError("NOTIFICATION_EMAIL_SMTP_TIMEOUT_SECONDS must be > 0.")
+        if self.NOTIFICATION_EMAIL_SMTP_USE_TLS and self.NOTIFICATION_EMAIL_SMTP_USE_SSL:
+            raise ValueError(
+                "NOTIFICATION_EMAIL_SMTP_USE_TLS and NOTIFICATION_EMAIL_SMTP_USE_SSL cannot both be True."
+            )
+        if bool(self.NOTIFICATION_EMAIL_SMTP_USERNAME.strip()) != bool(
+            self.NOTIFICATION_EMAIL_SMTP_PASSWORD.strip()
+        ):
+            raise ValueError(
+                "NOTIFICATION_EMAIL_SMTP_USERNAME and NOTIFICATION_EMAIL_SMTP_PASSWORD must both be set together."
             )
 
         if self.NOTIFICATION_FAKE_EMAIL_ENABLED is None:
@@ -515,6 +603,18 @@ class Settings(BaseSettings):
                 ):
                     raise ValueError(
                         "NOTIFICATION_EMAIL_BASE_URL (valid http/https URL) and NOTIFICATION_EMAIL_API_KEY must be set when NOTIFICATION_EMAIL_PROVIDER is 'http' in production/staging."
+                    )
+            if self.NOTIFICATION_EMAIL_PROVIDER == "smtp":
+                if not self.NOTIFICATION_EMAIL_SMTP_HOST.strip():
+                    raise ValueError(
+                        "NOTIFICATION_EMAIL_SMTP_HOST must be set when NOTIFICATION_EMAIL_PROVIDER is 'smtp' in production/staging."
+                    )
+                if not (
+                    self.NOTIFICATION_EMAIL_SMTP_USE_TLS
+                    or self.NOTIFICATION_EMAIL_SMTP_USE_SSL
+                ):
+                    raise ValueError(
+                        "NOTIFICATION_EMAIL_SMTP_USE_TLS or NOTIFICATION_EMAIL_SMTP_USE_SSL must be True in production/staging."
                     )
         else:
             if self.NOTIFICATION_EMAIL_ALLOW_REAL_SENDING:
@@ -572,6 +672,117 @@ class Settings(BaseSettings):
             )
         if self.APP_ENV.strip().lower() in {"test", "testing"} and self.TEST_DATABASE_URL:
             validate_test_database_url(self.TEST_DATABASE_URL)
+
+        return self
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def parsed_allowed_hosts(self) -> list[str]:
+        """Parse comma-separated `ALLOWED_HOSTS` into deduplicated host entries."""
+        hosts: list[str] = []
+        seen: set[str] = set()
+        for raw in (self.ALLOWED_HOSTS or "").split(","):
+            cleaned = raw.strip().lower()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            hosts.append(cleaned)
+        return hosts
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def effective_allowed_hosts(self) -> list[str]:
+        """Include local test hosts automatically in development and test runs."""
+        hosts = list(self.parsed_allowed_hosts)
+        if self.APP_ENV.strip().lower() in {"development", "test", "testing"}:
+            for test_host in ("testserver", "test"):
+                if test_host not in hosts and "*" not in hosts:
+                    hosts.append(test_host)
+        return hosts
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def parsed_trusted_proxy_ips(self) -> frozenset[str]:
+        """Parse comma-separated `TRUSTED_PROXY_IPS`."""
+        return frozenset(
+            raw.strip() for raw in (self.TRUSTED_PROXY_IPS or "").split(",") if raw.strip()
+        )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def is_rate_limit_enabled(self) -> bool:
+        """Default rate limiting disabled under pytest unless explicitly enabled."""
+        if self.RATE_LIMIT_ENABLED is not None:
+            return self.RATE_LIMIT_ENABLED
+        return self.APP_ENV.strip().lower() not in {"test", "testing"}
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def is_production_docs_enabled(self) -> bool:
+        """Disable OpenAPI/Swagger UI in production unless DEBUG is explicitly True."""
+        if self.APP_ENV.strip().lower() == "production" and not self.DEBUG:
+            return False
+        return True
+
+    @model_validator(mode="after")
+    def validate_security_hardening_settings(self) -> "Settings":
+        """Validate trusted hosts, logging format, and rate-limit configuration."""
+        self.LOG_FORMAT = self.LOG_FORMAT.strip().lower()
+        if self.LOG_FORMAT not in {"text", "json"}:
+            raise ValueError("LOG_FORMAT must be 'text' or 'json'.")
+
+        hosts = self.parsed_allowed_hosts
+        if not hosts:
+            raise ValueError("ALLOWED_HOSTS must contain at least one host.")
+        if "*" in hosts and self.APP_ENV.strip().lower() in {"production", "staging"}:
+            raise ValueError(
+                "Wildcard '*' in ALLOWED_HOSTS is forbidden in production/staging."
+            )
+
+        if self.AUTH_PASSWORD_RESET_TOKEN_EXPIRE_MINUTES < 1:
+            raise ValueError("AUTH_PASSWORD_RESET_TOKEN_EXPIRE_MINUTES must be >= 1.")
+        if self.AUTH_EMAIL_VERIFICATION_TOKEN_EXPIRE_MINUTES < 1:
+            raise ValueError("AUTH_EMAIL_VERIFICATION_TOKEN_EXPIRE_MINUTES must be >= 1.")
+        if self.AUTH_TOKEN_RESEND_COOLDOWN_SECONDS < 0:
+            raise ValueError("AUTH_TOKEN_RESEND_COOLDOWN_SECONDS must be >= 0.")
+
+        parsed_frontend = urlparse((self.FRONTEND_BASE_URL or "").strip())
+        if parsed_frontend.scheme not in {"http", "https"} or not parsed_frontend.netloc:
+            raise ValueError(
+                "FRONTEND_BASE_URL must be a valid http(s)://host[:port] URL."
+            )
+        self.FRONTEND_BASE_URL = self.FRONTEND_BASE_URL.strip().rstrip("/")
+
+        for rl_field in (
+            "RATE_LIMIT_AUTH_LOGIN_LIMIT",
+            "RATE_LIMIT_AUTH_LOGIN_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_REGISTER_LIMIT",
+            "RATE_LIMIT_AUTH_REGISTER_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_REFRESH_LIMIT",
+            "RATE_LIMIT_AUTH_REFRESH_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_FORGOT_PASSWORD_LIMIT",
+            "RATE_LIMIT_AUTH_FORGOT_PASSWORD_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_FORGOT_PASSWORD_IP_LIMIT",
+            "RATE_LIMIT_AUTH_FORGOT_PASSWORD_IP_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_RESET_PASSWORD_LIMIT",
+            "RATE_LIMIT_AUTH_RESET_PASSWORD_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_CHANGE_PASSWORD_LIMIT",
+            "RATE_LIMIT_AUTH_CHANGE_PASSWORD_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_VERIFY_EMAIL_LIMIT",
+            "RATE_LIMIT_AUTH_VERIFY_EMAIL_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_RESEND_VERIFICATION_LIMIT",
+            "RATE_LIMIT_AUTH_RESEND_VERIFICATION_WINDOW_SECONDS",
+            "RATE_LIMIT_AUTH_RESEND_VERIFICATION_IP_LIMIT",
+            "RATE_LIMIT_AUTH_RESEND_VERIFICATION_IP_WINDOW_SECONDS",
+            "RATE_LIMIT_WS_TICKET_LIMIT",
+            "RATE_LIMIT_WS_TICKET_WINDOW_SECONDS",
+            "RATE_LIMIT_FARE_ESTIMATE_LIMIT",
+            "RATE_LIMIT_FARE_ESTIMATE_WINDOW_SECONDS",
+            "RATE_LIMIT_WEBHOOK_LIMIT",
+            "RATE_LIMIT_WEBHOOK_WINDOW_SECONDS",
+        ):
+            if getattr(self, rl_field) < 1:
+                raise ValueError(f"{rl_field} must be >= 1.")
 
         return self
 

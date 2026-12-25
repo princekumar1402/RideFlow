@@ -350,29 +350,34 @@ describe("M13.2E Admin Dispatch, Rides, Payments & Passengers", () => {
         });
       }
       if (url === `/payments/${PAYMENT_UUID}/refunds`) {
-        return makeResponse(config, 200, [
-          {
-            id: REFUND_UUID,
-            payment_id: PAYMENT_UUID,
-            trip_id: TRIP_UUID,
-            passenger_id: "usr-passenger-1",
-            initiated_by_user_id: "usr-admin-1",
-            settled_by_user_id: null,
-            settlement_reference: null,
-            method: "upi",
-            provider: "razorpay",
-            status: "processed",
-            amount_paise: 5000,
-            currency: "INR",
-            reason: "Partial fare adjustment",
-            gateway_refund_id: "rfnd_123",
-            manual_review_required: false,
-            processed_at: "2026-12-15T11:00:00Z",
-            failed_at: null,
-            created_at: "2026-12-15T10:59:00Z",
-            updated_at: "2026-12-15T11:00:00Z",
-          },
-        ]);
+        return makeResponse(config, 200, {
+          items: [
+            {
+              id: REFUND_UUID,
+              payment_id: PAYMENT_UUID,
+              trip_id: TRIP_UUID,
+              passenger_id: "usr-passenger-1",
+              initiated_by_user_id: "usr-admin-1",
+              settled_by_user_id: null,
+              settlement_reference: null,
+              method: "upi",
+              provider: "razorpay",
+              status: "processed",
+              amount_paise: 5000,
+              currency: "INR",
+              reason: "Partial fare adjustment",
+              gateway_refund_id: "rfnd_123",
+              manual_review_required: false,
+              processed_at: "2026-12-15T11:00:00Z",
+              failed_at: null,
+              created_at: "2026-12-15T10:59:00Z",
+              updated_at: "2026-12-15T11:00:00Z",
+            },
+          ],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        });
       }
       if (url === `/refunds/${REFUND_UUID}`) {
         return makeResponse(config, 200, {
@@ -409,6 +414,7 @@ describe("M13.2E Admin Dispatch, Rides, Payments & Passengers", () => {
       }),
     ).toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "Direct Lookup" }));
     await user.type(screen.getByLabelText("Trip UUID"), TRIP_UUID);
     await user.click(screen.getByRole("button", { name: "Lookup Record" }));
 

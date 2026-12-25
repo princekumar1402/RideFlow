@@ -47,9 +47,10 @@ export function DriverEarningsPage() {
   );
 
   const summary = summaryQuery.data;
-  const entries = ledgerQuery.data ?? [];
+  const entries = ledgerQuery.data?.items ?? [];
+  const totalEntries = ledgerQuery.data?.total ?? 0;
   const hasPrev = offset > 0;
-  const hasNext = entries.length === PAGE_SIZE;
+  const hasNext = offset + entries.length < totalEntries;
 
   return (
     <div className="space-y-6">

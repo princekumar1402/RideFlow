@@ -176,6 +176,9 @@ describe("M12.4D Driver Active Trip Management & Cash Payment", () => {
       if (url.endsWith("/ws/tickets")) {
         throw makeHttpError(config, 503, { detail: "WS disabled" });
       }
+      if (url.endsWith("/drivers/me/active-trip")) {
+        return makeResponse(config, 200, null);
+      }
       if (url.endsWith("/trips/trip-4410") && method === "GET") {
         return makeResponse(config, 200, currentTrip);
       }
@@ -266,9 +269,6 @@ describe("M12.4D Driver Active Trip Management & Cash Payment", () => {
     renderTripPage();
 
     expect(await screen.findByText("ride-84922")).toBeInTheDocument();
-    expect(
-      screen.getByText(/Pickup\/drop-off addresses and passenger contact details are not returned/i),
-    ).toBeInTheDocument();
     expect(watchPosition).toHaveBeenCalledTimes(1);
 
     // Start Trip
@@ -321,6 +321,9 @@ describe("M12.4D Driver Active Trip Management & Cash Payment", () => {
       }
       if (url.endsWith("/ws/tickets")) {
         throw makeHttpError(config, 503, { detail: "WS disabled" });
+      }
+      if (url.endsWith("/drivers/me/active-trip")) {
+        return makeResponse(config, 200, null);
       }
       if (url.endsWith("/trips/trip-4410") && method === "GET") {
         return makeResponse(config, 200, currentTrip);

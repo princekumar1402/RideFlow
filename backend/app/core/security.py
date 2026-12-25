@@ -28,14 +28,14 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Password Policy Constants
 # ---------------------------------------------------------------------------
-PASSWORD_MIN_LENGTH = 6
+PASSWORD_MIN_LENGTH = 8
 PASSWORD_MAX_LENGTH = 128
 
 
 def validate_password_policy(password: str) -> str:
     """
     Validate password against RideFlow policy:
-    - Minimum 6 characters
+    - Minimum 8 characters
     - Maximum 128 characters
     - Unicode and spaces allowed
     - No arbitrary composition rules
@@ -140,6 +140,7 @@ def create_access_token(
     role: str,
     expires_delta: timedelta | None = None,
     extra_claims: dict[str, Any] | None = None,
+    token_version: int = 1,
 ) -> str:
     """
     Create a signed JWT access token.
@@ -148,6 +149,7 @@ def create_access_token(
     - sub: User UUID string
     - role: User role string
     - type: 'access' (prevents token type confusion)
+    - tv: User token_version integer (enables immediate revocation)
     - jti: Unique token identifier (UUID v4)
     - iat: Issued at (UTC timestamp)
     - exp: Expiration (UTC timestamp)
@@ -163,6 +165,7 @@ def create_access_token(
         "sub": str(user_id),
         "role": str(role),
         "type": "access",
+        "tv": int(token_version),
         "jti": str(uuid.uuid4()),
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
@@ -171,7 +174,7 @@ def create_access_token(
 
     if extra_claims:
         # Avoid overwriting reserved security claims
-        reserved_keys = {"sub", "role", "type", "jti", "iat", "exp", "iss"}
+        reserved_keys = {"sub", "role", "type", "tv", "jti", "iat", "exp", "iss"}
         for k, v in extra_claims.items():
             if k not in reserved_keys:
                 payload[k] = v
@@ -223,6 +226,14 @@ def decode_access_token(token: str) -> dict[str, Any]:
     # Enforce token type separation
     if payload.get("type") != "access":
         raise InvalidTokenTypeError("Invalid token type; access token expected")
+
+    token_version = payload.get("tv")
+    if (
+        not isinstance(token_version, int)
+        or isinstance(token_version, bool)
+        or token_version < 1
+    ):
+        raise InvalidTokenError("Invalid or missing token version")
 
     return payload
 

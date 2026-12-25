@@ -3,12 +3,25 @@ RideFlow — Trips Repository (Milestone 8, Phase 1)
 """
 
 from datetime import datetime
+from typing import Any
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from app.modules.drivers.models import DriverProfile
 from app.modules.trips.models import Trip, TripStatus
+from app.modules.users.models import User
+
+
+def _trip_hydration_options() -> tuple[Any, ...]:
+    """Eager-load relationships needed to hydrate TripRead without N+1 queries."""
+    return (
+        selectinload(Trip.ride_request),
+        selectinload(Trip.passenger).selectinload(User.passenger_profile),
+        selectinload(Trip.driver_profile).selectinload(DriverProfile.vehicles),
+    )
 
 
 class TripRepository:
@@ -47,6 +60,16 @@ class TripRepository:
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
+    async def get_by_id_hydrated(self, trip_id: uuid.UUID) -> Trip | None:
+        """Fetch a Trip by primary key ID with hydration relationships."""
+        stmt = (
+            select(Trip)
+            .options(*_trip_hydration_options())
+            .where(Trip.id == trip_id)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
     async def get_by_id_for_update(self, trip_id: uuid.UUID) -> Trip | None:
         """Lock and fetch a Trip by primary key ID."""
         stmt = (
@@ -60,19 +83,84 @@ class TripRepository:
     async def get_by_ride_request_id(
         self, ride_request_id: uuid.UUID
     ) -> Trip | None:
-        """Fetch the Trip associated with a RideRequest, if any."""
+        """Fetch the primary (non-cancelled preferred) Trip associated with a RideRequest, if any."""
         stmt = (
             select(Trip)
+            .options(*_trip_hydration_options())
             .where(Trip.ride_request_id == ride_request_id)
+            .order_by(
+                (Trip.status == TripStatus.CANCELLED).asc(),
+                Trip.created_at.desc(),
+                Trip.id.desc(),
+            )
+            .limit(1)
             .execution_options(populate_existing=True)
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
     async def get_by_dispatch_id(self, dispatch_id: uuid.UUID) -> Trip | None:
-        """Fetch the Trip associated with a RideDispatch, if any."""
+        """Fetch the primary (non-cancelled preferred) Trip associated with a RideDispatch, if any."""
         stmt = (
             select(Trip)
+            .options(*_trip_hydration_options())
             .where(Trip.dispatch_id == dispatch_id)
+            .order_by(
+                (Trip.status == TripStatus.CANCELLED).asc(),
+                Trip.created_at.desc(),
+                Trip.id.desc(),
+            )
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_non_cancelled_by_ride_request_id_for_update(
+        self, ride_request_id: uuid.UUID
+    ) -> Trip | None:
+        """Lock and fetch the non-cancelled Trip for a RideRequest, if any."""
+        stmt = (
+            select(Trip)
+            .where(
+                Trip.ride_request_id == ride_request_id,
+                Trip.status != TripStatus.CANCELLED,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_non_cancelled_by_dispatch_id_for_update(
+        self, dispatch_id: uuid.UUID
+    ) -> Trip | None:
+        """Lock and fetch the non-cancelled Trip for a RideDispatch, if any."""
+        stmt = (
+            select(Trip)
+            .where(
+                Trip.dispatch_id == dispatch_id,
+                Trip.status != TripStatus.CANCELLED,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_active_for_passenger(
+        self, passenger_id: uuid.UUID
+    ) -> Trip | None:
+        """Fetch the passenger's active non-terminal Trip with hydration relationships."""
+        stmt = (
+            select(Trip)
+            .options(*_trip_hydration_options())
+            .where(
+                Trip.passenger_id == passenger_id,
+                Trip.status.in_([
+                    TripStatus.CREATED,
+                    TripStatus.ACCEPTED,
+                    TripStatus.IN_PROGRESS,
+                ]),
+            )
+            .order_by(Trip.created_at.desc(), Trip.id.desc())
+            .limit(1)
             .execution_options(populate_existing=True)
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
@@ -94,6 +182,61 @@ class TripRepository:
             .execution_options(populate_existing=True)
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_active_for_driver_hydrated(
+        self, driver_profile_id: uuid.UUID
+    ) -> Trip | None:
+        """Fetch the driver's active non-terminal Trip with hydration relationships."""
+        stmt = (
+            select(Trip)
+            .options(*_trip_hydration_options())
+            .where(
+                Trip.driver_profile_id == driver_profile_id,
+                Trip.status.in_([
+                    TripStatus.CREATED,
+                    TripStatus.ACCEPTED,
+                    TripStatus.IN_PROGRESS,
+                ]),
+            )
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def list_trips(
+        self,
+        *,
+        passenger_id: uuid.UUID | None = None,
+        driver_profile_id: uuid.UUID | None = None,
+        status: TripStatus | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Trip], int]:
+        """List paginated trips with optional role/status filters, newest first."""
+        filters: list[Any] = []
+        if passenger_id is not None:
+            filters.append(Trip.passenger_id == passenger_id)
+        if driver_profile_id is not None:
+            filters.append(Trip.driver_profile_id == driver_profile_id)
+        if status is not None:
+            filters.append(Trip.status == status)
+
+        total = int(
+            (
+                await self.session.execute(
+                    select(func.count(Trip.id)).select_from(Trip).where(*filters)
+                )
+            ).scalar_one()
+        )
+        stmt = (
+            select(Trip)
+            .options(*_trip_hydration_options())
+            .where(*filters)
+            .order_by(Trip.created_at.desc(), Trip.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        items = list((await self.session.execute(stmt)).scalars().all())
+        return items, total
 
     async def get_active_for_driver_for_update(
         self, driver_profile_id: uuid.UUID

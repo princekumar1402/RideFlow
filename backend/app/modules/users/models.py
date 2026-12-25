@@ -8,18 +8,19 @@ Defines:
   rider profile details without bloating the auth User table.
 """
 
+from datetime import datetime
 import enum
 from typing import TYPE_CHECKING
 import uuid
 
-from sqlalchemy import Boolean, CheckConstraint, Enum, ForeignKey, Index, String, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, String, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
-    from app.modules.auth.models import RefreshToken
+    from app.modules.auth.models import AuthActionToken, RefreshToken
     from app.modules.drivers.models import DriverProfile
 
 
@@ -77,10 +78,41 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=False,
         comment="Account active status; inactive accounts cannot authenticate",
     )
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        comment="UTC timestamp of most recent password reset or password change",
+    )
+    token_version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default=text("1"),
+        nullable=False,
+        comment="Monotonic token version for immediate JWT access-token invalidation",
+    )
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+        comment="UTC timestamp when user verified their email address; NULL if unverified",
+    )
+    full_name: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        default=None,
+        comment="Optional user display/full name",
+    )
 
     # Relationships
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
         "RefreshToken",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    action_tokens: Mapped[list["AuthActionToken"]] = relationship(
+        "AuthActionToken",
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,
@@ -104,7 +136,22 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __table_args__ = (
         # Enforce case-insensitive email uniqueness at the PostgreSQL engine level
         Index("uq_users_email_lower", func.lower(email), unique=True),
+        CheckConstraint(
+            "full_name IS NULL OR char_length(btrim(full_name)) >= 2",
+            name="users_full_name_min_length",
+        ),
     )
+
+    @validates("full_name")
+    def _normalize_full_name(self, _key: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("full_name must be a string")
+        cleaned = value.strip()
+        if len(cleaned) < 2 or len(cleaned) > 100:
+            raise ValueError("full_name must be between 2 and 100 characters.")
+        return cleaned
 
     @validates("email")
     def _normalize_email(self, _key: str, value: str) -> str:

@@ -21,9 +21,15 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.security import TokenError, decode_access_token
 from app.database.session import get_db_session
 from app.modules.auth.service import AuthService
+from app.modules.notifications.email_provider import (
+    EmailProvider,
+    EmailSafetyConfigurationError,
+    build_email_provider,
+)
 from app.modules.users.models import User, UserRole
 from app.modules.users.repository import UserRepository
 
@@ -33,11 +39,20 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _BEARER_HEADERS = {"WWW-Authenticate": "Bearer"}
 
 
+def get_auth_email_provider() -> EmailProvider | None:
+    """Resolve the configured email provider safely for transactional auth emails."""
+    try:
+        return build_email_provider(settings)
+    except EmailSafetyConfigurationError:
+        return None
+
+
 def get_auth_service(
     session: AsyncSession = Depends(get_db_session),
+    email_provider: EmailProvider | None = Depends(get_auth_email_provider),
 ) -> AuthService:
     """Provide an AuthService bound to the current request's AsyncSession."""
-    return AuthService(session)
+    return AuthService(session, email_provider=email_provider)
 
 
 async def get_current_user(
@@ -82,6 +97,18 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is inactive.",
+        )
+
+    token_version = payload.get("tv")
+    if (
+        not isinstance(token_version, int)
+        or isinstance(token_version, bool)
+        or token_version != user.token_version
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials.",
+            headers=_BEARER_HEADERS,
         )
 
     return user

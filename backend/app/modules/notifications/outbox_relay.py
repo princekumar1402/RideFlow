@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
 from app.core.redis import close_redis, init_redis, publish_notification_event
+from app.database.registry import register_all_models
 from app.database.session import async_session_factory, close_db_connection
 from app.modules.notifications.models import (
     NotificationOutboxEvent,
@@ -308,16 +309,21 @@ async def _run_relay_cli(
     dry_run: bool,
 ) -> int:
     stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
 
     def _handle_signal(*_args: object) -> None:
-        stop_event.set()
+        loop.call_soon_threadsafe(stop_event.set)
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            signal.signal(sig, _handle_signal)
-        except (ValueError, OSError):
-            pass
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:
+                signal.signal(sig, _handle_signal)
+            except (ValueError, OSError):
+                pass
 
+    register_all_models()
     await init_redis()
     relay = NotificationOutboxRelay()
     try:

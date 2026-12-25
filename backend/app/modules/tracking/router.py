@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.rate_limit import rate_limit_ws_ticket
 from app.database.session import async_session_factory, get_db_session
 from app.modules.auth.dependencies import get_current_user
 from app.modules.drivers.schemas import DriverLocationUpdate
@@ -68,11 +69,13 @@ def get_ws_ticket_service(
     response_model=WsTicketResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Issue a single-use short-lived WebSocket authentication ticket",
+    dependencies=[Depends(rate_limit_ws_ticket)],
     responses={
         401: {"description": "Missing or invalid access token"},
         403: {"description": "Not authorized for the requested tracking scope"},
         404: {"description": "Referenced trip not found"},
         409: {"description": "Trip or driver is not in an eligible tracking state"},
+        429: {"description": "Rate limit exceeded"},
         503: {"description": "Real-time ticket service unavailable (Redis down)"},
     },
 )

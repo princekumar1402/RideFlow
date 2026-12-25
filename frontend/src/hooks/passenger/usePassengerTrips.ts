@@ -2,17 +2,21 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import {
   cancelTrip,
+  getActivePassengerTrip,
   getTrip,
   getTripByRideId,
   getTripDriverLocation,
   getTripFare,
   getTripLocationHistory,
+  listPassengerTrips,
+  type ListPassengerTripsParams,
 } from "@/api/passenger/trips";
 import { passengerQueryKeys } from "@/hooks/passenger/usePassengerProfile";
 import type {
   TripCancelRequest,
   TripDriverLocationRead,
   TripFareRead,
+  TripListResponse,
   TripLocationHistoryPage,
   TripRead,
   TripStatus,
@@ -35,6 +39,27 @@ function shouldRetryTripQuery(failureCount: number, error: unknown): boolean {
     }
   }
   return failureCount < 1;
+}
+
+export function useActivePassengerTripQuery(enabled = true) {
+  return useQuery<TripRead | null>({
+    queryKey: passengerQueryKeys.activeTrip(),
+    queryFn: () => getActivePassengerTrip(),
+    enabled,
+    retry: shouldRetryTripQuery,
+  });
+}
+
+export function usePassengerTripsQuery(
+  params: ListPassengerTripsParams = {},
+  enabled = true
+) {
+  return useQuery<TripListResponse>({
+    queryKey: passengerQueryKeys.trips(params),
+    queryFn: () => listPassengerTrips(params),
+    enabled,
+    retry: shouldRetryTripQuery,
+  });
 }
 
 export function useTripByRideQuery(

@@ -10,7 +10,14 @@ import { AdminLayout } from "@/layouts/AdminLayout";
 import { DriverLayout } from "@/layouts/DriverLayout";
 import { PassengerLayout } from "@/layouts/PassengerLayout";
 import { HealthPage } from "@/pages/HealthPage";
-import { AdminLoginPage, LoginPage, RegisterPage } from "@/pages/auth";
+import {
+  AdminLoginPage,
+  ForgotPasswordPage,
+  LoginPage,
+  RegisterPage,
+  ResetPasswordPage,
+  VerifyEmailPage,
+} from "@/pages/auth";
 import {
   DriverActiveTripPage,
   DriverDashboardPage,
@@ -155,7 +162,19 @@ export const appRoutes: RouteObject[] = [
         path: "/admin/login",
         element: <AdminLoginPage />,
       },
+      {
+        path: "/forgot-password",
+        element: <ForgotPasswordPage />,
+      },
+      {
+        path: "/reset-password",
+        element: <ResetPasswordPage />,
+      },
     ],
+  },
+  {
+    path: "/verify-email",
+    element: <VerifyEmailPage />,
   },
   {
     element: <ProtectedRoute allowedRoles={["passenger"]} loginPath="/login" />,

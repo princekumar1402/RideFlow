@@ -206,10 +206,12 @@ class FareService:
             duration_seconds=duration_seconds,
         )
 
+        linked_quote = await self.fare_repo.get_quote_by_ride_request_id(ride.id)
+
         eff_finalized_at = finalized_at or trip.completed_at
         trip_fare = TripFare(
             trip_id=trip.id,
-            fare_quote_id=None,
+            fare_quote_id=linked_quote.id if linked_quote is not None else None,
             ride_type=breakdown.ride_type,
             currency=breakdown.currency,
             distance_source=distance_source,

@@ -2,6 +2,8 @@ import { Info, LogOut, ShieldCheck, UserCheck } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
+import { AccountIdentityCard } from "@/components/auth/AccountIdentityCard";
+import { AccountSecurityCard } from "@/components/auth/AccountSecurityCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -61,6 +63,12 @@ export function AdminProfilePage() {
           <CardContent className="space-y-4">
             <dl className="grid gap-4 text-body-sm sm:grid-cols-2">
               <div className="rounded border border-border bg-surface-subtle/50 p-3">
+                <dt className="text-xs text-secondary-text">Display Name</dt>
+                <dd className="mt-1 font-medium text-foreground">
+                  {user?.full_name || "Not set"}
+                </dd>
+              </div>
+              <div className="rounded border border-border bg-surface-subtle/50 p-3">
                 <dt className="text-xs text-secondary-text">Email Address</dt>
                 <dd className="mt-1 font-medium text-foreground">
                   {user?.email ?? "—"}
@@ -94,8 +102,8 @@ export function AdminProfilePage() {
             >
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden={true} />
               <p>
-                Profile editing (<code className="font-mono">PATCH /api/v1/users/me</code>), password change/reset, and granular admin role management are not supported by the current FastAPI backend. Account identity is read-only from{" "}
-                <code className="font-mono">GET /api/v1/users/me</code>.
+                Granular admin sub-roles remain deferred; administrator access uses single{" "}
+                <code className="font-mono">role=admin</code> RBAC with separation-of-duties checks.
               </p>
             </div>
           </CardContent>
@@ -134,6 +142,13 @@ export function AdminProfilePage() {
           </CardContent>
         </Card>
       </div>
+      <AccountIdentityCard />
+
+      <AccountSecurityCard
+        email={user?.email}
+        emailVerifiedAt={user?.email_verified_at}
+        loginPath="/admin/login"
+      />
     </div>
   );
 }

@@ -39,6 +39,8 @@ export function AdminAuditLogsPage() {
   const [finOffset, setFinOffset] = useState(0);
   const [finAction, setFinAction] = useState("");
   const [finEntityType, setFinEntityType] = useState("");
+  const [finCreatedFrom, setFinCreatedFrom] = useState("");
+  const [finCreatedTo, setFinCreatedTo] = useState("");
   const [selectedFinLog, setSelectedFinLog] =
     useState<FinancialAuditLogRead | null>(null);
 
@@ -56,6 +58,12 @@ export function AdminAuditLogsPage() {
     {
       action: finAction.trim() || undefined,
       entity_type: finEntityType.trim() || undefined,
+      created_from: finCreatedFrom
+        ? `${finCreatedFrom}T00:00:00Z`
+        : undefined,
+      created_to: finCreatedTo
+        ? `${finCreatedTo}T23:59:59.999Z`
+        : undefined,
       limit: PAGE_SIZE,
       offset: finOffset,
     },
@@ -65,9 +73,10 @@ export function AdminAuditLogsPage() {
   const adminLogs = adminLogsQuery.data?.items ?? [];
   const totalAdminLogs = adminLogsQuery.data?.total ?? 0;
 
-  const finLogs = finLogsQuery.data ?? [];
+  const finLogs = finLogsQuery.data?.items ?? [];
+  const totalFinLogs = finLogsQuery.data?.total ?? 0;
   const hasPrevFin = finOffset > 0;
-  const hasNextFin = finLogs.length === PAGE_SIZE;
+  const hasNextFin = finOffset + finLogs.length < totalFinLogs;
 
   return (
     <div className="space-y-6">
@@ -164,6 +173,26 @@ export function AdminAuditLogsPage() {
                   setFinOffset(0);
                 }}
                 placeholder="Entity type..."
+                className="h-9 rounded border border-border bg-surface px-2.5 text-xs text-foreground"
+              />
+              <input
+                aria-label="Created From Date"
+                type="date"
+                value={finCreatedFrom}
+                onChange={(e) => {
+                  setFinCreatedFrom(e.target.value);
+                  setFinOffset(0);
+                }}
+                className="h-9 rounded border border-border bg-surface px-2.5 text-xs text-foreground"
+              />
+              <input
+                aria-label="Created To Date"
+                type="date"
+                value={finCreatedTo}
+                onChange={(e) => {
+                  setFinCreatedTo(e.target.value);
+                  setFinOffset(0);
+                }}
                 className="h-9 rounded border border-border bg-surface px-2.5 text-xs text-foreground"
               />
             </div>

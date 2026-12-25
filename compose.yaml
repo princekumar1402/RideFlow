@@ -88,6 +88,153 @@ services:
     networks:
       - rideflow_net
 
+  # ---------------------------------------------------------------------------
+  # Mailpit (Local Development Email Sink — dev/workers profiles only)
+  # Bound strictly to 127.0.0.1 so SMTP and Web UI are local-only.
+  # Host ports default to 1026/8026 to avoid colliding with other local Mailpit
+  # instances (container-to-container on rideflow_net still uses mailpit:1025).
+  # ---------------------------------------------------------------------------
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: rideflow_mailpit
+    profiles: ["dev", "workers"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1026}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8026}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - rideflow_net
+
+  # ---------------------------------------------------------------------------
+  # Notification Workers (Milestone 14B.1 — opt-in via `--profile workers`)
+  # ---------------------------------------------------------------------------
+  email_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_email_worker
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.notifications.email_worker", "--poll-interval", "2.0"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEBUG: ${DEBUG:-true}
+      SECRET_KEY: ${SECRET_KEY:-change-me-before-production}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      REDIS_URL: redis://:@redis:6379/0
+      NOTIFICATION_EMAIL_PROVIDER: ${NOTIFICATION_EMAIL_PROVIDER:-smtp}
+      NOTIFICATION_EMAIL_DELIVERY_ENABLED: ${NOTIFICATION_EMAIL_DELIVERY_ENABLED:-false}
+      NOTIFICATION_EMAIL_ALLOW_REAL_SENDING: ${NOTIFICATION_EMAIL_ALLOW_REAL_SENDING:-false}
+      NOTIFICATION_EMAIL_SMTP_HOST: ${NOTIFICATION_EMAIL_SMTP_HOST:-mailpit}
+      NOTIFICATION_EMAIL_SMTP_PORT: ${NOTIFICATION_EMAIL_SMTP_PORT:-1025}
+      NOTIFICATION_EMAIL_SMTP_USERNAME: ${NOTIFICATION_EMAIL_SMTP_USERNAME:-}
+      NOTIFICATION_EMAIL_SMTP_PASSWORD: ${NOTIFICATION_EMAIL_SMTP_PASSWORD:-}
+      NOTIFICATION_EMAIL_SMTP_USE_TLS: ${NOTIFICATION_EMAIL_SMTP_USE_TLS:-false}
+      NOTIFICATION_EMAIL_SMTP_USE_SSL: ${NOTIFICATION_EMAIL_SMTP_USE_SSL:-false}
+      NOTIFICATION_EMAIL_FROM_ADDRESS: ${NOTIFICATION_EMAIL_FROM_ADDRESS:-no-reply@rideflow.example.com}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - rideflow_net
+
+  outbox_relay:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_outbox_relay
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.notifications.outbox_relay", "--poll-interval", "1.0"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEBUG: ${DEBUG:-true}
+      SECRET_KEY: ${SECRET_KEY:-change-me-before-production}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      REDIS_URL: redis://:@redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - rideflow_net
+
+  retention_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_retention_worker
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.notifications.retention_worker", "--poll-interval", "300.0"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEBUG: ${DEBUG:-true}
+      SECRET_KEY: ${SECRET_KEY:-change-me-before-production}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      REDIS_URL: redis://:@redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - rideflow_net
+
+  dispatch_expiry_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_dispatch_expiry_worker
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.dispatch.expiry_worker", "--poll-interval", "2.0"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEBUG: ${DEBUG:-true}
+      SECRET_KEY: ${SECRET_KEY:-change-me-before-production}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      REDIS_URL: redis://:@redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - rideflow_net
+
+  reconciliation_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_reconciliation_worker
+    profiles: ["workers"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.payments.reconciliation_worker", "--poll-interval", "60.0"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DEBUG: ${DEBUG:-true}
+      SECRET_KEY: ${SECRET_KEY:-change-me-before-production}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
+      REDIS_URL: redis://:@redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - rideflow_net
+
 # =============================================================================
 # Named volumes — data persists across `docker compose down` restarts.
 # To fully reset: `docker compose down -v`  ⚠ deletes ALL data.

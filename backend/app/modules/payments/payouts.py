@@ -18,6 +18,7 @@ import logging
 from typing import Literal
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +34,7 @@ from app.modules.payments.models import (
     DriverPayout,
     DriverPayoutAttempt,
     DriverPayoutMethod,
+    FinancialAuditLog,
     LedgerEntryType,
     PaymentAttemptStatus,
     PayoutMethodVerificationStatus,
@@ -53,11 +55,15 @@ from app.modules.payments.repository import (
 from app.modules.payments.schemas import (
     DriverPayoutMethodRead,
     DriverPayoutRead,
+    ManualPayoutBatchPrepareRequest,
+    ManualPayoutBatchRead,
+    ManualPayoutSettleRequest,
     PayoutCancelRequest,
     PayoutCreateRequest,
     PayoutMethodCreateRequest,
     PayoutMethodVerifyRequest,
 )
+from app.schemas.pagination import PaginatedResponse
 from app.modules.payments.service import (
     PaymentError,
     PaymentGatewayRejectedError,
@@ -456,8 +462,35 @@ class PayoutService:
                 raise PaymentStateConflictError(
                     "Cannot verify an inactive payout method."
                 )
+            before_state = {
+                "verification_status": method.verification_status.value,
+                "is_active": method.is_active,
+                "driver_profile_id": str(method.driver_profile_id),
+            }
             method.verification_status = payload.status
+            if (
+                method.provider == PayoutProvider.BANK_TRANSFER
+                and payload.status == PayoutMethodVerificationStatus.VERIFIED
+                and not method.provider_fund_account_token
+            ):
+                method.provider_fund_account_token = f"bank_manual_{method.id.hex[:14]}"
             await self.session.flush()
+            from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+            await record_financial_audit_log_in_tx(
+                self.session,
+                admin_user_id=current_user.id,
+                action="verify_payout_method",
+                entity_type="driver_payout_method",
+                entity_id=method.id,
+                idempotency_key=f"verify_pm:{method.id}:{uuid.uuid4().hex[:16]}",
+                reason=f"Admin updated payout method verification status to '{payload.status.value}'",
+                before_state=before_state,
+                after_state={
+                    "verification_status": method.verification_status.value,
+                    "is_active": method.is_active,
+                },
+            )
             await self.session.refresh(method)
             return DriverPayoutMethodRead.model_validate(method)
 
@@ -674,11 +707,15 @@ class PayoutService:
                     method is None
                     or not method.is_active
                     or method.verification_status != PayoutMethodVerificationStatus.VERIFIED
-                    or not method.provider_fund_account_token
+                    or (
+                        not method.provider_fund_account_token
+                        and method.provider != PayoutProvider.BANK_TRANSFER
+                    )
                 ):
                     raise PaymentStateConflictError(
                         "Payout method is missing, inactive, or unverified."
                     )
+                prev_status = payout.status.value
                 if payout.status == PayoutStatus.PENDING:
                     payout.transition_to(PayoutStatus.APPROVED)
                     payout.approved_by_user_id = current_user.id
@@ -696,6 +733,27 @@ class PayoutService:
                         status=PaymentAttemptStatus.INITIATED,
                     )
                 )
+                from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+                await record_financial_audit_log_in_tx(
+                    self.session,
+                    admin_user_id=current_user.id,
+                    action="approve_payout",
+                    entity_type="driver_payout",
+                    entity_id=payout.id,
+                    idempotency_key=f"approve_payout:{payout.id}",
+                    reason="Admin approved and submitted driver payout to gateway",
+                    before_state={
+                        "status": prev_status,
+                        "amount_paise": payout.amount_paise,
+                        "approved_by_user_id": None,
+                    },
+                    after_state={
+                        "status": payout.status.value,
+                        "amount_paise": payout.amount_paise,
+                        "approved_by_user_id": str(current_user.id),
+                    },
+                )
                 from app.modules.notifications.events import emit_payout_event_in_tx
 
                 drv_profile = await self.driver_repo.get_by_id(payout.driver_profile_id)
@@ -710,7 +768,10 @@ class PayoutService:
                     )
                 amount_paise = payout.amount_paise
                 currency = payout.currency
-                fund_token = method.provider_fund_account_token
+                fund_token = (
+                    method.provider_fund_account_token
+                    or f"bank_manual_{method.id.hex[:14]}"
+                )
                 action_mode = "submit_create"
 
         if action_mode == "return":
@@ -1038,6 +1099,8 @@ class PayoutService:
                     "Cannot cancel a payout after external gateway submission started."
                 )
 
+            prev_status = payout.status.value
+            prev_reserved = balance.reserved_payout_paise
             payout.transition_to(PayoutStatus.CANCELLED)
             payout.failure_reason = reason
             await _append_payout_ledger_entry_and_sync_balance(
@@ -1056,6 +1119,28 @@ class PayoutService:
                 ),
                 reserved_delta=-payout.amount_paise,
             )
+            if current_user.role == UserRole.ADMIN:
+                from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+                await record_financial_audit_log_in_tx(
+                    self.session,
+                    admin_user_id=current_user.id,
+                    action="admin_cancel_payout",
+                    entity_type="driver_payout",
+                    entity_id=payout.id,
+                    idempotency_key=f"cancel_payout:{payout.id}",
+                    reason=reason,
+                    before_state={
+                        "status": prev_status,
+                        "amount_paise": payout.amount_paise,
+                        "reserved_payout_paise": prev_reserved,
+                    },
+                    after_state={
+                        "status": payout.status.value,
+                        "amount_paise": payout.amount_paise,
+                        "reserved_payout_paise": balance.reserved_payout_paise,
+                    },
+                )
             await self.session.refresh(payout)
             return DriverPayoutRead.model_validate(payout)
 
@@ -1068,16 +1153,23 @@ class PayoutService:
         current_user: User,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[DriverPayoutRead]:
+    ) -> PaginatedResponse[DriverPayoutRead]:
         if current_user.role != UserRole.DRIVER:
             raise UnauthorizedPaymentAccessError("Driver role required.")
         profile = await self.driver_repo.get_by_user_id(current_user.id)
         if profile is None:
             raise PaymentNotFoundError("Driver profile not found.")
-        rows = await self.payout_repo.list_payouts_for_driver_paginated(
-            profile.id, limit=max(1, min(limit, 100)), offset=max(0, offset)
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.payout_repo.list_payouts_for_driver_with_total(
+            profile.id, limit=bounded_limit, offset=bounded_offset
         )
-        return [DriverPayoutRead.model_validate(r) for r in rows]
+        return PaginatedResponse[DriverPayoutRead](
+            items=[DriverPayoutRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
 
     async def get_payout(
         self, *, current_user: User, payout_id: uuid.UUID
@@ -1099,10 +1191,367 @@ class PayoutService:
         current_user: User,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[DriverPayoutRead]:
+    ) -> PaginatedResponse[DriverPayoutRead]:
         if current_user.role != UserRole.ADMIN:
             raise UnauthorizedPaymentAccessError("Admin role required.")
-        rows = await self.payout_repo.list_pending_payouts(
-            limit=max(1, min(limit, 100)), offset=max(0, offset)
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.payout_repo.list_pending_payouts_with_total(
+            limit=bounded_limit, offset=bounded_offset
         )
-        return [DriverPayoutRead.model_validate(r) for r in rows]
+        return PaginatedResponse[DriverPayoutRead](
+            items=[DriverPayoutRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+
+    async def admin_list_payouts(
+        self,
+        *,
+        current_user: User,
+        status: PayoutStatus | None = None,
+        driver_profile_id: uuid.UUID | None = None,
+        provider: PayoutProvider | None = None,
+        manual_review_required: bool | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> PaginatedResponse[DriverPayoutRead]:
+        """Admin-only historical listing of all `DriverPayout` records (`API-032`)."""
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+        rows, total = await self.payout_repo.list_admin_payouts_paginated(
+            status=status,
+            driver_profile_id=driver_profile_id,
+            provider=provider,
+            manual_review_required=manual_review_required,
+            created_from=created_from,
+            created_to=created_to,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+        return PaginatedResponse[DriverPayoutRead](
+            items=[DriverPayoutRead.model_validate(r) for r in rows],
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+        )
+
+    async def admin_list_driver_payout_methods(
+        self,
+        *,
+        current_user: User,
+        driver_profile_id: uuid.UUID,
+    ) -> list[DriverPayoutMethodRead]:
+        """Admin-only masked listing of a driver's payout methods (`API-011`)."""
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        profile = await self.driver_repo.get_by_id(driver_profile_id)
+        if profile is None:
+            raise PaymentNotFoundError(
+                f"Driver profile '{driver_profile_id}' not found."
+            )
+        rows = await self.payout_repo.list_methods_for_driver(
+            profile.id, include_inactive=True
+        )
+        return [DriverPayoutMethodRead.model_validate(r) for r in rows]
+
+    async def admin_prepare_manual_payout_batch(
+        self,
+        *,
+        current_user: User,
+        idempotency_key: str,
+        payload: ManualPayoutBatchPrepareRequest,
+    ) -> ManualPayoutBatchRead:
+        """
+        Prepare a manual bank-transfer payout batch (`PayoutProvider.BANK_TRANSFER`).
+        Transitions eligible `PENDING` payouts to `PROCESSING` via `approve_and_submit_payout`
+        without initiating live bank transfers, and records an immutable batch audit log.
+        """
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        idem_key = self._validate_idempotency_key(idempotency_key)
+        gw = self.gateway
+        if gw.provider != PayoutProvider.BANK_TRANSFER:
+            raise PaymentStateConflictError(
+                "Manual payout batch preparation requires PAYOUT_PROVIDER='bank_transfer'."
+            )
+
+        scoped_key = f"manual_batch:{idem_key}"[:160]
+        existing_audit = (
+            await self.session.execute(
+                select(FinancialAuditLog).where(
+                    FinancialAuditLog.action == "prepare_manual_payout_batch",
+                    FinancialAuditLog.idempotency_key == scoped_key,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_audit is not None:
+            after = existing_audit.after_state or {}
+            recorded_ids = [uuid.UUID(pid) for pid in (after.get("payout_ids") or [])]
+            if payload.payout_ids is not None and set(payload.payout_ids) != set(
+                recorded_ids
+            ):
+                raise PaymentStateConflictError(
+                    "Idempotency-Key reused with different payout_ids for manual batch preparation."
+                )
+            replayed_items: list[DriverPayoutRead] = []
+            for pid in recorded_ids:
+                row = await self.payout_repo.get_payout_by_id(pid)
+                if row is not None:
+                    replayed_items.append(DriverPayoutRead.model_validate(row))
+            return ManualPayoutBatchRead(
+                batch_reference=str(after.get("batch_reference") or f"batch_{idem_key[:40]}"),
+                provider=PayoutProvider.BANK_TRANSFER,
+                payout_count=len(replayed_items),
+                total_amount_paise=sum(p.amount_paise for p in replayed_items),
+                items=replayed_items,
+            )
+
+        if payload.payout_ids:
+            for req_pid in payload.payout_ids:
+                row = await self.payout_repo.get_payout_by_id(req_pid)
+                if row is None:
+                    raise PaymentNotFoundError(f"Payout '{req_pid}' not found.")
+                if row.provider != PayoutProvider.BANK_TRANSFER:
+                    raise PaymentStateConflictError(
+                        f"Payout '{req_pid}' is not a 'bank_transfer' payout."
+                    )
+                if row.status != PayoutStatus.PENDING:
+                    raise PaymentStateConflictError(
+                        f"Payout '{req_pid}' is already '{row.status.value}' and cannot be re-batched."
+                    )
+
+        candidates = await self.payout_repo.list_pending_bank_transfer_payouts(
+            payout_ids=payload.payout_ids,
+            limit=payload.limit,
+        )
+        prepared: list[DriverPayoutRead] = []
+        for candidate in candidates:
+            try:
+                # Re-check pending status right before submitting to avoid double-batching under concurrency
+                fresh = await self.payout_repo.get_payout_by_id(candidate.id)
+                if fresh is None or fresh.status != PayoutStatus.PENDING:
+                    continue
+                prepared_item = await self.approve_and_submit_payout(
+                    current_user=current_user,
+                    payout_id=candidate.id,
+                )
+                prepared.append(prepared_item)
+            except (PaymentStateConflictError, PayoutLeaseError):
+                if payload.payout_ids:
+                    raise
+                continue
+
+        batch_ref = f"batch_{idem_key[:40]}"
+        total_amount = sum(p.amount_paise for p in prepared)
+        async with self._transaction():
+            from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+            existing = (
+                await self.session.execute(
+                    select(FinancialAuditLog).where(
+                        FinancialAuditLog.action == "prepare_manual_payout_batch",
+                        FinancialAuditLog.idempotency_key == scoped_key,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                await record_financial_audit_log_in_tx(
+                    self.session,
+                    admin_user_id=current_user.id,
+                    action="prepare_manual_payout_batch",
+                    entity_type="payout_batch",
+                    entity_id=batch_ref,
+                    idempotency_key=scoped_key,
+                    reason=(
+                        f"Prepared manual bank-transfer batch '{batch_ref}' "
+                        f"with {len(prepared)} payout(s)"
+                    ),
+                    before_state={"requested_count": len(candidates)},
+                    after_state={
+                        "batch_reference": batch_ref,
+                        "payout_count": len(prepared),
+                        "total_amount_paise": total_amount,
+                        "payout_ids": [str(p.id) for p in prepared],
+                    },
+                )
+
+        return ManualPayoutBatchRead(
+            batch_reference=batch_ref,
+            provider=PayoutProvider.BANK_TRANSFER,
+            payout_count=len(prepared),
+            total_amount_paise=total_amount,
+            items=prepared,
+        )
+
+    async def admin_settle_manual_payout(
+        self,
+        *,
+        current_user: User,
+        payout_id: uuid.UUID,
+        idempotency_key: str,
+        payload: ManualPayoutSettleRequest,
+    ) -> tuple[DriverPayoutRead, bool]:
+        """
+        Admin-only idempotent recording of final manual bank-batch settlement
+        (`paid`, `failed`, or `reversed`) for a `BANK_TRANSFER` payout.
+        """
+        if current_user.role != UserRole.ADMIN:
+            raise UnauthorizedPaymentAccessError("Admin role required.")
+        idem_key = self._validate_idempotency_key(idempotency_key)
+        if payload.outcome == "paid" and not payload.bank_reference:
+            raise PaymentValidationError(
+                "bank_reference is required when settling a manual payout as 'paid'."
+            )
+
+        payout_meta = await self.payout_repo.get_payout_by_id(payout_id)
+        if payout_meta is None:
+            raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+
+        async with self._transaction():
+            await self.driver_repo.get_by_id_for_update(payout_meta.driver_profile_id)
+            payout = await self.payout_repo.get_payout_by_id_for_update(payout_id)
+            if payout is None:
+                raise PaymentNotFoundError(f"Payout '{payout_id}' not found.")
+            balance = await self.earnings_repo.get_or_create_balance_for_update(
+                payout.driver_profile_id, currency=payout.currency
+            )
+
+            scoped_key = f"settle_manual:{payout.id}:{idem_key}"[:160]
+            existing_audit = (
+                await self.session.execute(
+                    select(FinancialAuditLog).where(
+                        FinancialAuditLog.action == "settle_manual_payout",
+                        FinancialAuditLog.entity_id == str(payout.id),
+                        FinancialAuditLog.idempotency_key == scoped_key,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_audit is not None:
+                prev_after = existing_audit.after_state or {}
+                if (
+                    prev_after.get("outcome") != payload.outcome
+                    or prev_after.get("bank_reference") != payload.bank_reference
+                    or existing_audit.reason != payload.reason
+                ):
+                    raise PaymentStateConflictError(
+                        "Idempotency-Key reused with different manual settlement parameters."
+                    )
+                return DriverPayoutRead.model_validate(payout), False
+
+            if payout.provider != PayoutProvider.BANK_TRANSFER:
+                raise PaymentStateConflictError(
+                    f"Manual settlement is only supported for 'bank_transfer' payouts (got '{payout.provider.value}')."
+                )
+            if payout.status not in {
+                PayoutStatus.APPROVED,
+                PayoutStatus.PROCESSING,
+                PayoutStatus.PAID,
+            }:
+                raise PaymentStateConflictError(
+                    f"Payout in '{payout.status.value}' state cannot be manually settled."
+                )
+            if payout.status == PayoutStatus.PAID and payload.outcome != "reversed":
+                raise PaymentStateConflictError(
+                    "Paid payout can only transition to 'reversed'."
+                )
+
+            pg_now = await self.payment_repo.get_db_now()
+            before_state = {
+                "status": payout.status.value,
+                "gateway_payout_id": payout.gateway_payout_id,
+                "amount_paise": payout.amount_paise,
+            }
+            if payload.bank_reference:
+                payout.gateway_payout_id = payload.bank_reference
+
+            outcome_kind, detail = await apply_authoritative_payout_outcome_in_tx(
+                session=self.session,
+                earnings_repo=self.earnings_repo,
+                payout=payout,
+                balance=balance,
+                target_status=payload.outcome,
+                gateway_payout_id=payload.bank_reference or payout.gateway_payout_id,
+                amount_paise=payout.amount_paise,
+                currency=payout.currency,
+                failure_reason=(
+                    payload.reason if payload.outcome in {"failed", "reversed"} else None
+                ),
+                pg_now=pg_now,
+                invalidate_submission_lease=True,
+                invalidate_reconcile_lease=True,
+            )
+            if outcome_kind == "ignored_out_of_order":
+                raise PaymentStateConflictError(
+                    detail or "Manual settlement rejected for current payout state."
+                )
+
+            attempts = await self.payout_repo.list_attempts_for_payout(payout.id)
+            next_num = (attempts[-1].attempt_number + 1) if attempts else 1
+            await self.payout_repo.create_attempt(
+                DriverPayoutAttempt(
+                    payout_id=payout.id,
+                    attempt_number=next_num,
+                    gateway_payout_id=payload.bank_reference or payout.gateway_payout_id,
+                    status=(
+                        PaymentAttemptStatus.SUCCEEDED
+                        if payload.outcome == "paid"
+                        else PaymentAttemptStatus.FAILED
+                    ),
+                    error_description=(
+                        payload.reason if payload.outcome in {"failed", "reversed"} else None
+                    ),
+                    raw_response_sanitized={
+                        "provider": "bank_transfer",
+                        "mode": "manual_batch",
+                        "outcome": payload.outcome,
+                        "bank_reference": payload.bank_reference,
+                    },
+                )
+            )
+
+            from app.modules.payments.audit import record_financial_audit_log_in_tx
+
+            await record_financial_audit_log_in_tx(
+                self.session,
+                admin_user_id=current_user.id,
+                action="settle_manual_payout",
+                entity_type="driver_payout",
+                entity_id=payout.id,
+                idempotency_key=scoped_key,
+                reason=payload.reason,
+                before_state=before_state,
+                after_state={
+                    "status": payout.status.value,
+                    "outcome": payload.outcome,
+                    "bank_reference": payload.bank_reference,
+                    "gateway_payout_id": payout.gateway_payout_id,
+                },
+            )
+
+            from app.modules.notifications.events import emit_payout_event_in_tx
+
+            drv_profile = await self.driver_repo.get_by_id(payout.driver_profile_id)
+            if drv_profile is not None:
+                event_map = {
+                    "paid": "payout.paid",
+                    "failed": "payout.failed",
+                    "reversed": "payout.reversed",
+                }
+                await emit_payout_event_in_tx(
+                    self.session,
+                    driver_user_id=drv_profile.user_id,
+                    payout_id=payout.id,
+                    amount_paise=payout.amount_paise,
+                    currency=payout.currency,
+                    event_type=event_map[payload.outcome],
+                )
+
+            await self.session.flush()
+            await self.session.refresh(payout)
+            return DriverPayoutRead.model_validate(payout), True

@@ -74,6 +74,8 @@ class TripDriverLocationRead(BaseModel):
     freshness_status: Literal["live", "stale", "unavailable"]
     source: Literal["redis", "postgres_fallback", "none"]
     realtime_available: bool
+    eta_seconds: int | None = None
+    remaining_distance_meters: float | None = None
 
 
 class TripLocationHistoryItem(BaseModel):

@@ -10,8 +10,14 @@ Important Safety Policy:
 """
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from email.message import EmailMessage
+from email.utils import make_msgid
 import logging
+import smtplib
+import socket
+import ssl
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import urlparse
 import uuid
@@ -28,6 +34,11 @@ EmailOutcome = Literal["sent", "transient_failure", "permanent_failure", "uncert
 
 _ALLOWED_REAL_SEND_ENVS = frozenset({"staging", "production"})
 _FAKE_ALLOWED_ENVS = frozenset({"development", "test", "testing"})
+_LOCAL_DEV_SMTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "mailpit"})
+
+
+def _contains_crlf(value: str | None) -> bool:
+    return bool(value) and ("\r" in value or "\n" in value or "\x00" in value)
 
 
 class EmailProviderError(Exception):
@@ -93,6 +104,10 @@ class EmailSendRequest:
             raise EmailRequestValidationError(f"Invalid from_address: {exc}") from exc
 
         subject_clean = (self.subject or "").strip()
+        if _contains_crlf(self.subject) or _contains_crlf(self.recipient_email) or _contains_crlf(self.from_address):
+            raise EmailRequestValidationError(
+                "Email headers must not contain CR, LF, or NUL characters."
+            )
         if not subject_clean or len(subject_clean) > 200:
             raise EmailRequestValidationError(
                 "subject must be 1 to 200 non-whitespace characters."
@@ -451,6 +466,270 @@ class HttpEmailProvider:
         )
 
 
+class SmtpEmailProvider:
+    """
+    Standard SMTP / SMTPS / STARTTLS email provider adapter.
+
+    Enforces M14 safety gates:
+    - Real outbound SMTP requires `APP_ENV` in `staging`/`production` AND
+      `allow_real_sending=True` AND TLS/SSL enabled.
+    - In `development`, permits only local Mailpit hosts (`localhost`,
+      `127.0.0.1`, `::1`, `mailpit`) with `NOTIFICATION_EMAIL_DELIVERY_ENABLED=True`.
+    - Blocked unconditionally in `test`/`testing` and all other environments.
+    """
+
+    provider_name: str = "smtp"
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int = 587,
+        username: str = "",
+        password: str = "",
+        use_tls: bool = True,
+        use_ssl: bool = False,
+        timeout_seconds: float = 10.0,
+        app_env: str = "production",
+        allow_real_sending: bool = False,
+        smtp_factory: Callable[..., Any] | None = None,
+    ) -> None:
+        cleaned_host = (host or "").strip()
+        if not cleaned_host or _contains_crlf(cleaned_host) or any(ch.isspace() for ch in cleaned_host):
+            raise EmailSafetyConfigurationError(
+                "SmtpEmailProvider requires a valid non-empty SMTP host."
+            )
+        if not (1 <= int(port) <= 65535):
+            raise EmailSafetyConfigurationError(
+                "SmtpEmailProvider port must be between 1 and 65535."
+            )
+        if timeout_seconds <= 0:
+            raise EmailSafetyConfigurationError(
+                "SmtpEmailProvider timeout_seconds must be > 0."
+            )
+        if use_tls and use_ssl:
+            raise EmailSafetyConfigurationError(
+                "SmtpEmailProvider cannot enable both STARTTLS and SMTP_SSL."
+            )
+        cleaned_user = (username or "").strip()
+        cleaned_pass = password or ""
+        if bool(cleaned_user) != bool(cleaned_pass.strip()):
+            raise EmailSafetyConfigurationError(
+                "SmtpEmailProvider requires both username and password when authenticating."
+            )
+
+        self._host = cleaned_host
+        self._port = int(port)
+        self._username = cleaned_user
+        self._password = cleaned_pass
+        self._use_tls = bool(use_tls)
+        self._use_ssl = bool(use_ssl)
+        self._timeout_seconds = float(timeout_seconds)
+        self._app_env = (app_env or "").strip().lower()
+        self._allow_real_sending = bool(allow_real_sending)
+        self._smtp_factory = smtp_factory
+        self.supports_idempotency = False
+
+        if self._app_env in _ALLOWED_REAL_SEND_ENVS and not (self._use_tls or self._use_ssl):
+            raise EmailSafetyConfigurationError(
+                "SmtpEmailProvider requires TLS or SSL in staging/production."
+            )
+
+    def _assert_sending_allowed(self) -> None:
+        if self._app_env in _ALLOWED_REAL_SEND_ENVS:
+            if not self._allow_real_sending:
+                raise EmailSafetyConfigurationError(
+                    "Real email sending is disabled (NOTIFICATION_EMAIL_ALLOW_REAL_SENDING=False; deferred to M14)."
+                )
+            return
+        if self._app_env == "development":
+            if self._host.lower() not in _LOCAL_DEV_SMTP_HOSTS:
+                raise EmailSafetyConfigurationError(
+                    "Non-local SMTP sending is blocked in 'development' environment (only local Mailpit hosts permitted)."
+                )
+            return
+        raise EmailSafetyConfigurationError(
+            f"Real email sending is blocked in '{self._app_env}' environment (allowed only in staging/production)."
+        )
+
+    @staticmethod
+    def _build_mime_message(request: EmailSendRequest) -> tuple[EmailMessage, str]:
+        if (
+            _contains_crlf(request.from_address)
+            or _contains_crlf(request.recipient_email)
+            or _contains_crlf(request.subject)
+        ):
+            raise EmailRequestValidationError(
+                "Email headers must not contain CR, LF, or NUL characters."
+            )
+        domain = request.from_address.rsplit("@", 1)[-1] if "@" in request.from_address else "rideflow.local"
+        msg_id = make_msgid(domain=domain)
+        msg = EmailMessage()
+        msg["From"] = request.from_address
+        msg["To"] = request.recipient_email
+        msg["Subject"] = request.subject
+        msg["Message-ID"] = msg_id
+        msg["X-RideFlow-Delivery-ID"] = str(request.delivery_id)
+        msg.set_content(request.body_text, subtype="plain", charset="utf-8")
+        return msg, msg_id
+
+    @staticmethod
+    def _classify_smtp_code(code: int) -> EmailOutcome:
+        return "transient_failure" if 400 <= code < 500 else "permanent_failure"
+
+    def _open_client(self) -> Any:
+        ssl_ctx = ssl.create_default_context() if (self._use_ssl or self._use_tls) else None
+        if self._smtp_factory is not None:
+            return self._smtp_factory(
+                self._host,
+                self._port,
+                timeout=self._timeout_seconds,
+                use_ssl=self._use_ssl,
+                context=ssl_ctx,
+            )
+        if self._use_ssl:
+            return smtplib.SMTP_SSL(
+                self._host,
+                self._port,
+                timeout=self._timeout_seconds,
+                context=ssl_ctx,
+            )
+        return smtplib.SMTP(
+            self._host,
+            self._port,
+            timeout=self._timeout_seconds,
+        )
+
+    def _send_sync(self, msg: EmailMessage, msg_id: str) -> EmailSendResult:
+        server: Any | None = None
+        try:
+            try:
+                server = self._open_client()
+                if self._use_tls and not self._use_ssl:
+                    server.ehlo()
+                    server.starttls(context=ssl.create_default_context())
+                    server.ehlo()
+                if self._username:
+                    server.login(self._username, self._password)
+            except smtplib.SMTPAuthenticationError as exc:
+                return EmailSendResult(
+                    outcome="permanent_failure",
+                    provider_name=self.provider_name,
+                    error_code="SMTP_AUTH_ERROR",
+                    error_message=f"SMTP authentication failed ({exc.smtp_code}).",
+                    supports_idempotency=False,
+                )
+            except (TimeoutError, socket.timeout):
+                return EmailSendResult(
+                    outcome="transient_failure",
+                    provider_name=self.provider_name,
+                    error_code="SMTP_CONNECT_TIMEOUT",
+                    error_message="SMTP connection/handshake timed out before transmission.",
+                    supports_idempotency=False,
+                )
+            except (
+                OSError,
+                smtplib.SMTPConnectError,
+                smtplib.SMTPHeloError,
+                smtplib.SMTPServerDisconnected,
+            ) as exc:
+                return EmailSendResult(
+                    outcome="transient_failure",
+                    provider_name=self.provider_name,
+                    error_code="SMTP_CONNECT_ERROR",
+                    error_message=f"SMTP connection failed before transmission: {type(exc).__name__}",
+                    supports_idempotency=False,
+                )
+            except smtplib.SMTPResponseException as exc:
+                return EmailSendResult(
+                    outcome=self._classify_smtp_code(exc.smtp_code),
+                    provider_name=self.provider_name,
+                    error_code=f"SMTP_{exc.smtp_code}",
+                    error_message=f"SMTP rejected handshake with code {exc.smtp_code}.",
+                    supports_idempotency=False,
+                )
+            except smtplib.SMTPException as exc:
+                return EmailSendResult(
+                    outcome="transient_failure",
+                    provider_name=self.provider_name,
+                    error_code="SMTP_HANDSHAKE_ERROR",
+                    error_message=f"SMTP handshake failed: {type(exc).__name__}",
+                    supports_idempotency=False,
+                )
+
+            try:
+                server.send_message(msg)
+                return EmailSendResult(
+                    outcome="sent",
+                    provider_name=self.provider_name,
+                    provider_message_id=msg_id[:160],
+                    supports_idempotency=False,
+                )
+            except smtplib.SMTPRecipientsRefused as exc:
+                codes = [
+                    err[0]
+                    for err in exc.recipients.values()
+                    if isinstance(err, tuple) and len(err) >= 1 and isinstance(err[0], int)
+                ]
+                outcome: EmailOutcome = (
+                    "transient_failure"
+                    if codes and all(400 <= c < 500 for c in codes)
+                    else "permanent_failure"
+                )
+                first_code = codes[0] if codes else 550
+                return EmailSendResult(
+                    outcome=outcome,
+                    provider_name=self.provider_name,
+                    error_code=f"SMTP_{first_code}",
+                    error_message=f"SMTP recipient refused ({first_code}).",
+                    supports_idempotency=False,
+                )
+            except (smtplib.SMTPSenderRefused, smtplib.SMTPDataError) as exc:
+                return EmailSendResult(
+                    outcome=self._classify_smtp_code(exc.smtp_code),
+                    provider_name=self.provider_name,
+                    error_code=f"SMTP_{exc.smtp_code}",
+                    error_message=f"SMTP rejected message with code {exc.smtp_code}.",
+                    supports_idempotency=False,
+                )
+            except smtplib.SMTPResponseException as exc:
+                return EmailSendResult(
+                    outcome=self._classify_smtp_code(exc.smtp_code),
+                    provider_name=self.provider_name,
+                    error_code=f"SMTP_{exc.smtp_code}",
+                    error_message=f"SMTP error response {exc.smtp_code}.",
+                    supports_idempotency=False,
+                )
+            except (
+                TimeoutError,
+                socket.timeout,
+                OSError,
+                smtplib.SMTPServerDisconnected,
+                smtplib.SMTPException,
+            ) as exc:
+                return EmailSendResult(
+                    outcome="uncertain",
+                    provider_name=self.provider_name,
+                    error_code="SMTP_UNCERTAIN_IO",
+                    error_message=f"Ambiguous SMTP transmission failure: {type(exc).__name__}",
+                    supports_idempotency=False,
+                )
+        finally:
+            if server is not None:
+                try:
+                    server.quit()
+                except Exception:
+                    try:
+                        server.close()
+                    except Exception:
+                        pass
+
+    async def send_email(self, request: EmailSendRequest) -> EmailSendResult:
+        self._assert_sending_allowed()
+        msg, msg_id = self._build_mime_message(request)
+        return await asyncio.to_thread(self._send_sync, msg, msg_id)
+
+
 def build_email_provider(cfg: Settings) -> EmailProvider | None:
     """
     Construct the configured `EmailProvider` or return `None` when disabled.
@@ -490,6 +769,30 @@ def build_email_provider(cfg: Settings) -> EmailProvider | None:
             connect_timeout_seconds=cfg.NOTIFICATION_EMAIL_CONNECT_TIMEOUT_SECONDS,
             read_timeout_seconds=cfg.NOTIFICATION_EMAIL_READ_TIMEOUT_SECONDS,
             supports_idempotency=cfg.NOTIFICATION_EMAIL_SUPPORTS_IDEMPOTENCY,
+            app_env=cfg.APP_ENV,
+            allow_real_sending=cfg.NOTIFICATION_EMAIL_ALLOW_REAL_SENDING,
+        )
+
+    if provider == "smtp":
+        is_local_dev_mailpit = (
+            env_lower == "development"
+            and cfg.NOTIFICATION_EMAIL_SMTP_HOST.strip().lower() in _LOCAL_DEV_SMTP_HOSTS
+        )
+        if not is_local_dev_mailpit and (
+            env_lower not in _ALLOWED_REAL_SEND_ENVS
+            or not cfg.NOTIFICATION_EMAIL_ALLOW_REAL_SENDING
+        ):
+            raise EmailSafetyConfigurationError(
+                "SmtpEmailProvider is blocked outside local development Mailpit until M14 sets NOTIFICATION_EMAIL_ALLOW_REAL_SENDING=True in staging/production."
+            )
+        return SmtpEmailProvider(
+            host=cfg.NOTIFICATION_EMAIL_SMTP_HOST,
+            port=cfg.NOTIFICATION_EMAIL_SMTP_PORT,
+            username=cfg.NOTIFICATION_EMAIL_SMTP_USERNAME,
+            password=cfg.NOTIFICATION_EMAIL_SMTP_PASSWORD,
+            use_tls=cfg.NOTIFICATION_EMAIL_SMTP_USE_TLS,
+            use_ssl=cfg.NOTIFICATION_EMAIL_SMTP_USE_SSL,
+            timeout_seconds=cfg.NOTIFICATION_EMAIL_SMTP_TIMEOUT_SECONDS,
             app_env=cfg.APP_ENV,
             allow_real_sending=cfg.NOTIFICATION_EMAIL_ALLOW_REAL_SENDING,
         )

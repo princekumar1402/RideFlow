@@ -49,7 +49,7 @@ from app.modules.tracking.schemas import (
     WsTicketRequest,
     WsTicketResponse,
 )
-from app.modules.trips.models import TripStatus
+from app.modules.trips.models import Trip, TripStatus
 from app.modules.trips.repository import TripRepository
 from app.modules.trips.service import (
     TripNotFoundError,
@@ -136,7 +136,7 @@ class WsTicketService:
         user: User,
         trip_id: uuid.UUID,
     ) -> None:
-        trip = await self.trip_repo.get_by_id(trip_id)
+        trip = await self.trip_repo.get_by_id_hydrated(trip_id)
         if trip is None:
             raise WsTicketNotFoundError("Trip not found.")
 
@@ -321,6 +321,36 @@ class TripTrackingService:
         self.driver_repo = DriverRepository(session)
         self.location_repo = DriverLocationRepository(session)
 
+    @staticmethod
+    def _compute_eta(
+        trip: Trip,
+        latitude: float | None,
+        longitude: float | None,
+    ) -> tuple[int | None, float | None]:
+        """Compute Haversine remaining distance and ETA using configured average speed."""
+        if (
+            latitude is None
+            or longitude is None
+            or not (math.isfinite(latitude) and math.isfinite(longitude))
+        ):
+            return None, None
+        ride = trip.__dict__.get("ride_request")
+        if ride is None:
+            return None, None
+        if trip.status == TripStatus.ACCEPTED:
+            target_lat, target_lon = ride.pickup_latitude, ride.pickup_longitude
+        elif trip.status == TripStatus.IN_PROGRESS:
+            target_lat, target_lon = ride.dropoff_latitude, ride.dropoff_longitude
+        else:
+            return None, None
+        remaining_m = round(
+            _haversine_meters(latitude, longitude, target_lat, target_lon),
+            2,
+        )
+        speed_mps = max(0.1, float(settings.FARE_ESTIMATED_AVERAGE_SPEED_MPS))
+        eta_s = max(0, int(round(remaining_m / speed_mps)))
+        return eta_s, remaining_m
+
     async def get_trip_driver_location(
         self,
         *,
@@ -331,7 +361,7 @@ class TripTrackingService:
         Return the assigned driver's latest location for an `ACCEPTED` or `IN_PROGRESS` Trip.
         Reads Redis first and falls back to PostgreSQL `driver_locations`.
         """
-        trip = await self.trip_repo.get_by_id(trip_id)
+        trip = await self.trip_repo.get_by_id_hydrated(trip_id)
         if trip is None:
             raise TripNotFoundError("Trip not found.")
 
@@ -374,6 +404,7 @@ class TripTrackingService:
                 updated_at = _parse_ms_timestamp(redis_data.get("updated_at_ms"))
                 redis_ref_ts = recorded_at or updated_at or now
                 freshness = _compute_freshness_status(redis_ref_ts, now)
+                eta_seconds, remaining_distance_meters = self._compute_eta(trip, lat, lon)
                 redis_snapshot = TripDriverLocationRead(
                     trip_id=trip.id,
                     driver_profile_id=trip.driver_profile_id,
@@ -389,6 +420,8 @@ class TripTrackingService:
                     freshness_status=freshness,
                     source="redis",
                     realtime_available=True,
+                    eta_seconds=eta_seconds,
+                    remaining_distance_meters=remaining_distance_meters,
                 )
                 if freshness == "live":
                     return redis_snapshot
@@ -438,6 +471,9 @@ class TripTrackingService:
                     ttl_seconds=remaining_ttl,
                 )
 
+        eta_seconds, remaining_distance_meters = self._compute_eta(
+            trip, pg_loc.latitude, pg_loc.longitude
+        )
         return TripDriverLocationRead(
             trip_id=trip.id,
             driver_profile_id=trip.driver_profile_id,
@@ -451,6 +487,8 @@ class TripTrackingService:
             freshness_status=freshness,
             source="postgres_fallback",
             realtime_available=redis_available,
+            eta_seconds=eta_seconds,
+            remaining_distance_meters=remaining_distance_meters,
         )
 
 
@@ -651,6 +689,16 @@ class DriverWsLocationService:
 
         live_broadcast_sent = False
         if active_trip_id is not None:
+            hydrated_trip = await self.trip_repo.get_by_id_hydrated(active_trip_id)
+            eta_seconds, remaining_distance_meters = (
+                TripTrackingService._compute_eta(
+                    hydrated_trip,
+                    payload.latitude,
+                    payload.longitude,
+                )
+                if hydrated_trip is not None
+                else (None, None)
+            )
             event = {
                 "type": "location_update",
                 "trip_id": str(active_trip_id),
@@ -663,6 +711,8 @@ class DriverWsLocationService:
                 "recorded_at": effective_recorded_at.isoformat(),
                 "updated_at": now.isoformat(),
                 "freshness_status": "live",
+                "eta_seconds": eta_seconds,
+                "remaining_distance_meters": remaining_distance_meters,
             }
             live_broadcast_sent = await publish_trip_event(active_trip_id, event)
             if not live_broadcast_sent:
@@ -780,7 +830,7 @@ class TripLocationHistoryService:
         Return paginated chronological route history for `trip_id`.
         Permitted only for owning passenger, assigned driver, or ADMIN.
         """
-        trip = await self.trip_repo.get_by_id(trip_id)
+        trip = await self.trip_repo.get_by_id_hydrated(trip_id)
         if trip is None:
             raise TripNotFoundError("Trip not found.")
 

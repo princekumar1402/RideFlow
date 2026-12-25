@@ -844,11 +844,28 @@ class WebhookService:
                 else:
                     await self.session.flush()
                     if locked_payment.status == PaymentStatus.CAPTURED:
-                        from app.modules.payments.earnings import EarningsService
-
-                        await EarningsService(self.session).record_trip_earning_in_tx(
-                            trip_id=locked_payment.trip_id
+                        locked_trip = await self.trip_repo.get_by_id(
+                            locked_payment.trip_id
                         )
+                        if (
+                            locked_trip is not None
+                            and locked_trip.status.value == "cancelled"
+                        ):
+                            from app.modules.payments.service import (
+                                settle_cancellation_charge_on_payment_capture_in_tx,
+                            )
+
+                            await settle_cancellation_charge_on_payment_capture_in_tx(
+                                self.session,
+                                trip=locked_trip,
+                                payment=locked_payment,
+                            )
+                        else:
+                            from app.modules.payments.earnings import EarningsService
+
+                            await EarningsService(self.session).record_trip_earning_in_tx(
+                                trip_id=locked_payment.trip_id
+                            )
                     if locked_payment.status in {
                         PaymentStatus.CAPTURED,
                         PaymentStatus.FAILED,
