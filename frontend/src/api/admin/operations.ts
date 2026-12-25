@@ -1,10 +1,13 @@
 import { apiClient } from "@/api/client";
 import type {
   AdminDispatchRead,
+  AdminDispatchSummary,
   AdminPaymentRead,
   AdminRefundRead,
+  AdminRideSummary,
   AdminTripFareRead,
   AdminTripRead,
+  AdminTripSummary,
 } from "@/types/admin";
 
 export async function getAdminDispatchById(
@@ -114,5 +117,54 @@ export async function adminListRefunds(params?: {
     "/admin/refunds",
     { params },
   );
+  return response.data;
+}
+
+export async function adminListRides(params?: {
+  status?: string;
+  ride_type?: string;
+  passenger_id?: string;
+  q?: string;
+  created_from?: string;
+  created_to?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AdminPaginatedResponse<AdminRideSummary>> {
+  const response = await apiClient.get<AdminPaginatedResponse<AdminRideSummary>>(
+    "/admin/rides",
+    { params },
+  );
+  return response.data;
+}
+
+export async function adminListTrips(params?: {
+  status?: string;
+  passenger_id?: string;
+  driver_profile_id?: string;
+  q?: string;
+  created_from?: string;
+  created_to?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AdminPaginatedResponse<AdminTripSummary>> {
+  const response = await apiClient.get<AdminPaginatedResponse<AdminTripSummary>>(
+    "/admin/trips",
+    { params },
+  );
+  return response.data;
+}
+
+export async function adminListDispatches(params?: {
+  status?: string;
+  ride_request_id?: string;
+  driver_profile_id?: string;
+  created_from?: string;
+  created_to?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AdminPaginatedResponse<AdminDispatchSummary>> {
+  const response = await apiClient.get<
+    AdminPaginatedResponse<AdminDispatchSummary>
+  >("/admin/dispatches", { params });
   return response.data;
 }

@@ -24,6 +24,7 @@ class AdminAuditTargetType(str, enum.Enum):
 
     DRIVER_PROFILE = "driver_profile"
     VEHICLE = "vehicle"
+    PASSENGER_USER = "passenger_user"
 
 
 class AdminAuditAction(str, enum.Enum):
@@ -37,6 +38,8 @@ class AdminAuditAction(str, enum.Enum):
     VEHICLE_REJECTED = "vehicle_rejected"
     VEHICLE_SUSPENDED = "vehicle_suspended"
     VEHICLE_REINSTATED = "vehicle_reinstated"
+    PASSENGER_SUSPENDED = "passenger_suspended"
+    PASSENGER_ACTIVATED = "passenger_activated"
 
 
 class AdminAuditLog(Base, UUIDPrimaryKeyMixin):

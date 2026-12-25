@@ -11,6 +11,8 @@ import { extractApiErrorMessage } from "@/lib/validation";
 import type { AdminAuditLogRead, FinancialAuditLogRead } from "@/types/admin";
 
 const PAGE_SIZE = 20;
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type AuditTab = "admin" | "financial";
 
@@ -32,8 +34,20 @@ export function AdminAuditLogsPage() {
   const [adminOffset, setAdminOffset] = useState(0);
   const [adminAction, setAdminAction] = useState("");
   const [adminTargetType, setAdminTargetType] = useState("");
+  const [adminTargetUserId, setAdminTargetUserId] = useState("");
+  const [adminCreatedFrom, setAdminCreatedFrom] = useState("");
+  const [adminCreatedTo, setAdminCreatedTo] = useState("");
   const [selectedAdminLog, setSelectedAdminLog] =
     useState<AdminAuditLogRead | null>(null);
+
+  const adminDateRangeInvalid =
+    Boolean(adminCreatedFrom) &&
+    Boolean(adminCreatedTo) &&
+    adminCreatedFrom > adminCreatedTo;
+
+  const trimmedTargetUserId = adminTargetUserId.trim();
+  const adminTargetUserIdInvalid =
+    Boolean(trimmedTargetUserId) && !UUID_REGEX.test(trimmedTargetUserId);
 
   // FinancialAuditLog filters & state
   const [finOffset, setFinOffset] = useState(0);
@@ -48,10 +62,22 @@ export function AdminAuditLogsPage() {
     {
       action: adminAction || undefined,
       target_type: adminTargetType || undefined,
+      target_user_id:
+        !adminTargetUserIdInvalid && trimmedTargetUserId
+          ? trimmedTargetUserId
+          : undefined,
+      created_from: adminCreatedFrom
+        ? `${adminCreatedFrom}T00:00:00Z`
+        : undefined,
+      created_to: adminCreatedTo
+        ? `${adminCreatedTo}T23:59:59.999Z`
+        : undefined,
       limit: PAGE_SIZE,
       offset: adminOffset,
     },
-    activeTab === "admin",
+    activeTab === "admin" &&
+      !adminDateRangeInvalid &&
+      !adminTargetUserIdInvalid,
   );
 
   const finLogsQuery = useAdminFinancialAuditLogsQuery(
@@ -136,6 +162,8 @@ export function AdminAuditLogsPage() {
                 <option value="vehicle_rejected">vehicle_rejected</option>
                 <option value="vehicle_suspended">vehicle_suspended</option>
                 <option value="vehicle_reinstated">vehicle_reinstated</option>
+                <option value="passenger_suspended">passenger_suspended</option>
+                <option value="passenger_activated">passenger_activated</option>
               </select>
               <select
                 aria-label="Target Type Filter"
@@ -149,7 +177,39 @@ export function AdminAuditLogsPage() {
                 <option value="">All Targets</option>
                 <option value="driver_profile">driver_profile</option>
                 <option value="vehicle">vehicle</option>
+                <option value="passenger_user">passenger_user</option>
               </select>
+              <input
+                aria-label="Target User UUID Filter"
+                type="text"
+                value={adminTargetUserId}
+                onChange={(e) => {
+                  setAdminTargetUserId(e.target.value);
+                  setAdminOffset(0);
+                }}
+                placeholder="Target User UUID..."
+                className="h-9 w-48 rounded border border-border bg-surface px-2.5 font-mono text-xs text-foreground"
+              />
+              <input
+                aria-label="Admin Audit From Date"
+                type="date"
+                value={adminCreatedFrom}
+                onChange={(e) => {
+                  setAdminCreatedFrom(e.target.value);
+                  setAdminOffset(0);
+                }}
+                className="h-9 rounded border border-border bg-surface px-2.5 text-xs text-foreground"
+              />
+              <input
+                aria-label="Admin Audit To Date"
+                type="date"
+                value={adminCreatedTo}
+                onChange={(e) => {
+                  setAdminCreatedTo(e.target.value);
+                  setAdminOffset(0);
+                }}
+                className="h-9 rounded border border-border bg-surface px-2.5 text-xs text-foreground"
+              />
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
@@ -201,7 +261,15 @@ export function AdminAuditLogsPage() {
 
         <CardContent>
           {activeTab === "admin" ? (
-            adminLogsQuery.isLoading ? (
+            adminDateRangeInvalid ? (
+              <p role="alert" className="py-6 text-center text-body-sm text-danger">
+                From date must be less than or equal to To date.
+              </p>
+            ) : adminTargetUserIdInvalid ? (
+              <p role="alert" className="py-6 text-center text-body-sm text-danger">
+                Enter a valid UUID for Target User ID.
+              </p>
+            ) : adminLogsQuery.isLoading ? (
               <p className="py-10 text-center text-body-sm text-secondary-text">
                 Loading admin audit logs...
               </p>

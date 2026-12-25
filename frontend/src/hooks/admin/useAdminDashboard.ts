@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import {
+  getAdminAnalyticsSummary,
   getAdminNotificationSummary,
   getAdminStatus,
   listAdminAuditLogs,
@@ -28,6 +29,8 @@ export const adminQueryKeys = {
     ["admin", "notifications", "summary", lookbackHours] as const,
   auditLogs: (params?: Record<string, unknown>) =>
     ["admin", "audit-logs", params ?? "default"] as const,
+  analyticsSummary: (lookbackHours = 24) =>
+    ["admin", "analytics", "summary", lookbackHours] as const,
 };
 
 export function shouldRetryAdminQuery(
@@ -47,6 +50,18 @@ export function useAdminStatusQuery(enabled = true) {
   return useQuery({
     queryKey: adminQueryKeys.status(),
     queryFn: getAdminStatus,
+    enabled,
+    retry: shouldRetryAdminQuery,
+  });
+}
+
+export function useAdminAnalyticsSummaryQuery(
+  lookbackHours = 24,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: adminQueryKeys.analyticsSummary(lookbackHours),
+    queryFn: () => getAdminAnalyticsSummary(lookbackHours),
     enabled,
     retry: shouldRetryAdminQuery,
   });

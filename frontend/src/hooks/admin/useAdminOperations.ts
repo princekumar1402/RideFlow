@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  adminListDispatches,
   adminListPayments,
   adminListRefunds,
+  adminListRides,
+  adminListTrips,
   getAdminDispatchById,
   getAdminDispatchByRideId,
   getAdminRefundById,
@@ -30,6 +33,12 @@ export const adminOperationsQueryKeys = {
     ["admin", "operations", "payments", "list", params ?? "default"] as const,
   refundsList: (params?: Record<string, unknown>) =>
     ["admin", "operations", "refunds", "list", params ?? "default"] as const,
+  ridesList: (params?: Record<string, unknown>) =>
+    ["admin", "operations", "rides", "list", params ?? "default"] as const,
+  tripsList: (params?: Record<string, unknown>) =>
+    ["admin", "operations", "trips", "list", params ?? "default"] as const,
+  dispatchesList: (params?: Record<string, unknown>) =>
+    ["admin", "operations", "dispatches", "list", params ?? "default"] as const,
   paymentRefunds: (paymentId: string) =>
     ["admin", "operations", "refunds", "payment", paymentId] as const,
   refundById: (refundId: string) =>
@@ -167,6 +176,74 @@ export function useAdminRefundsListQuery(
       params as Record<string, unknown>,
     ),
     queryFn: () => adminListRefunds(params),
+    enabled,
+    retry: shouldRetryAdminQuery,
+  });
+}
+
+export function useAdminRidesListQuery(
+  params: {
+    status?: string;
+    ride_type?: string;
+    passenger_id?: string;
+    q?: string;
+    created_from?: string;
+    created_to?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: adminOperationsQueryKeys.ridesList(
+      params as Record<string, unknown>,
+    ),
+    queryFn: () => adminListRides(params),
+    enabled,
+    retry: shouldRetryAdminQuery,
+  });
+}
+
+export function useAdminTripsListQuery(
+  params: {
+    status?: string;
+    passenger_id?: string;
+    driver_profile_id?: string;
+    q?: string;
+    created_from?: string;
+    created_to?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: adminOperationsQueryKeys.tripsList(
+      params as Record<string, unknown>,
+    ),
+    queryFn: () => adminListTrips(params),
+    enabled,
+    retry: shouldRetryAdminQuery,
+  });
+}
+
+export function useAdminDispatchesListQuery(
+  params: {
+    status?: string;
+    ride_request_id?: string;
+    driver_profile_id?: string;
+    created_from?: string;
+    created_to?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: adminOperationsQueryKeys.dispatchesList(
+      params as Record<string, unknown>,
+    ),
+    queryFn: () => adminListDispatches(params),
     enabled,
     retry: shouldRetryAdminQuery,
   });

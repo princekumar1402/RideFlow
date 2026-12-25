@@ -18,6 +18,7 @@ Exposes `/api/v1/admin` endpoints strictly protected by `require_admin`:
 - GET  /audit-logs                       : Query append-only AdminAuditLog
 """
 
+from datetime import datetime
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
@@ -27,14 +28,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db_session
 from app.modules.admin.models import AdminAuditAction, AdminAuditTargetType
 from app.modules.admin.schemas import (
+    AdminAnalyticsSummaryResponse,
     AdminAuditLogListResponse,
+    AdminDispatchListResponse,
     AdminDriverDetail,
     AdminDriverListResponse,
     AdminOptionalReasonRequest,
+    AdminPassengerDetail,
+    AdminPassengerListResponse,
     AdminReasonRequest,
+    AdminRideListResponse,
+    AdminTripListResponse,
     AdminVehicleDetail,
     AdminVehicleListResponse,
 )
+from app.modules.dispatch.models import DispatchStatus
+from app.modules.rides.models import RideRequestStatus, RideType
+from app.modules.trips.models import TripStatus
 from app.modules.admin.service import (
     AdminComplianceValidationError,
     AdminError,
@@ -349,6 +359,25 @@ async def reinstate_vehicle(
 # Audit Logs (Read-Only)
 # ---------------------------------------------------------------------------
 @router.get(
+    "/analytics/summary",
+    response_model=AdminAnalyticsSummaryResponse,
+    summary="Platform-wide operational and financial analytics summary (API-044)",
+)
+async def get_analytics_summary(
+    lookback_hours: int = Query(default=24, ge=1, le=720),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminAnalyticsSummaryResponse:
+    try:
+        return await admin_service.get_analytics_summary(
+            current_admin,
+            lookback_hours=lookback_hours,
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
     "/audit-logs",
     response_model=AdminAuditLogListResponse,
     summary="Query immutable administrative audit logs",
@@ -357,8 +386,11 @@ async def list_audit_logs(
     action: AdminAuditAction | None = Query(default=None),
     target_type: AdminAuditTargetType | None = Query(default=None),
     admin_user_id: uuid.UUID | None = Query(default=None),
+    target_user_id: uuid.UUID | None = Query(default=None),
     target_driver_profile_id: uuid.UUID | None = Query(default=None),
     target_vehicle_id: uuid.UUID | None = Query(default=None),
+    created_from: datetime | None = Query(default=None),
+    created_to: datetime | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     current_admin: User = Depends(require_admin),
@@ -370,8 +402,191 @@ async def list_audit_logs(
             action=action,
             target_type=target_type,
             admin_user_id=admin_user_id,
+            target_user_id=target_user_id,
             target_driver_profile_id=target_driver_profile_id,
             target_vehicle_id=target_vehicle_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+# ---------------------------------------------------------------------------
+# Passenger Governance (M15.1)
+# ---------------------------------------------------------------------------
+@router.get(
+    "/passengers",
+    response_model=AdminPassengerListResponse,
+    summary="List passenger accounts with optional status, profile, and search filters",
+)
+async def list_passengers(
+    is_active: bool | None = Query(default=None),
+    has_profile: bool | None = Query(default=None),
+    q: str | None = Query(default=None, min_length=1, max_length=100),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminPassengerListResponse:
+    try:
+        return await admin_service.list_passengers(
+            current_admin,
+            is_active=is_active,
+            has_profile=has_profile,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
+    "/passengers/{user_id}",
+    response_model=AdminPassengerDetail,
+    summary="Inspect passenger account details and operational ride summary",
+)
+async def get_passenger_detail(
+    user_id: uuid.UUID,
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminPassengerDetail:
+    try:
+        return await admin_service.get_passenger_detail(current_admin, user_id)
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.post(
+    "/passengers/{user_id}/suspend",
+    response_model=AdminPassengerDetail,
+    summary="Suspend a passenger account and revoke all active sessions",
+)
+async def suspend_passenger(
+    user_id: uuid.UUID,
+    payload: AdminReasonRequest,
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminPassengerDetail:
+    try:
+        return await admin_service.suspend_passenger(current_admin, user_id, payload)
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.post(
+    "/passengers/{user_id}/activate",
+    response_model=AdminPassengerDetail,
+    summary="Reactivate a suspended passenger account",
+)
+async def activate_passenger(
+    user_id: uuid.UUID,
+    payload: AdminReasonRequest,
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminPassengerDetail:
+    try:
+        return await admin_service.activate_passenger(current_admin, user_id, payload)
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+# ---------------------------------------------------------------------------
+# Global Operational Lists (M15.2 — Read-Only)
+# ---------------------------------------------------------------------------
+@router.get(
+    "/rides",
+    response_model=AdminRideListResponse,
+    summary="Global paginated ride request list (API-040)",
+)
+async def list_admin_rides(
+    status: RideRequestStatus | None = Query(default=None),
+    ride_type: RideType | None = Query(default=None),
+    passenger_id: uuid.UUID | None = Query(default=None),
+    q: str | None = Query(default=None, min_length=1, max_length=100),
+    created_from: datetime | None = Query(default=None),
+    created_to: datetime | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminRideListResponse:
+    try:
+        return await admin_service.list_rides(
+            current_admin,
+            status=status,
+            ride_type=ride_type,
+            passenger_id=passenger_id,
+            q=q,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
+    "/trips",
+    response_model=AdminTripListResponse,
+    summary="Global paginated trip list (API-041)",
+)
+async def list_admin_trips(
+    status: TripStatus | None = Query(default=None),
+    passenger_id: uuid.UUID | None = Query(default=None),
+    driver_profile_id: uuid.UUID | None = Query(default=None),
+    q: str | None = Query(default=None, min_length=1, max_length=100),
+    created_from: datetime | None = Query(default=None),
+    created_to: datetime | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminTripListResponse:
+    try:
+        return await admin_service.list_trips(
+            current_admin,
+            status=status,
+            passenger_id=passenger_id,
+            driver_profile_id=driver_profile_id,
+            q=q,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
+    "/dispatches",
+    response_model=AdminDispatchListResponse,
+    summary="Global paginated dispatch queue (API-042)",
+)
+async def list_admin_dispatches(
+    status: DispatchStatus | None = Query(default=None),
+    ride_request_id: uuid.UUID | None = Query(default=None),
+    driver_profile_id: uuid.UUID | None = Query(default=None),
+    created_from: datetime | None = Query(default=None),
+    created_to: datetime | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminDispatchListResponse:
+    try:
+        return await admin_service.list_dispatches(
+            current_admin,
+            status=status,
+            ride_request_id=ride_request_id,
+            driver_profile_id=driver_profile_id,
+            created_from=created_from,
+            created_to=created_to,
             limit=limit,
             offset=offset,
         )

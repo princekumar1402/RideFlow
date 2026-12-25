@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAdminDriversListQuery } from "@/hooks/admin";
+import { useAdminAnalyticsSummaryQuery } from "@/hooks/admin/useAdminDashboard";
 import { extractApiErrorMessage } from "@/lib/validation";
 
 const PAGE_SIZE = 20;
@@ -70,6 +71,8 @@ export function AdminDriversPage() {
     offset,
   };
 
+  const analyticsSummaryQuery = useAdminAnalyticsSummaryQuery(24, true);
+  const analyticsDrivers = analyticsSummaryQuery.data?.drivers;
   const driversQuery = useAdminDriversListQuery(queryParams, true);
   const drivers = driversQuery.data?.items ?? [];
   const total = driversQuery.data?.total ?? 0;
@@ -100,6 +103,75 @@ export function AdminDriversPage() {
           Total matching: {driversQuery.isLoading ? "—" : total}
         </Badge>
       </div>
+
+      {/* Driver Summary KPI Cards (F-M15-02) */}
+      {analyticsSummaryQuery.isError ? (
+        <div className="flex items-center justify-between gap-4 rounded border border-danger/30 bg-danger-container p-3 text-body-sm text-danger-on-container">
+          <p role="alert">
+            {extractApiErrorMessage(
+              analyticsSummaryQuery.error,
+              "Failed to load driver summary KPIs.",
+            )}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={() => void analyticsSummaryQuery.refetch()}
+          >
+            Retry KPIs
+          </Button>
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Card>
+            <CardHeader className="pb-2">
+              <div className="text-body-sm text-secondary-text">Total Drivers</div>
+              <CardTitle className="text-2xl font-bold tabular-nums">
+                {analyticsSummaryQuery.isLoading
+                  ? "—"
+                  : (analyticsDrivers?.total_drivers ?? 0)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <div className="text-body-sm text-secondary-text">
+                Pending Drivers
+              </div>
+              <CardTitle className="text-2xl font-bold tabular-nums">
+                {analyticsSummaryQuery.isLoading
+                  ? "—"
+                  : (analyticsDrivers?.pending_drivers ?? 0)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <div className="text-body-sm text-secondary-text">
+                Online Drivers
+              </div>
+              <CardTitle className="text-2xl font-bold tabular-nums">
+                {analyticsSummaryQuery.isLoading
+                  ? "—"
+                  : (analyticsDrivers?.online_drivers ?? 0)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <div className="text-body-sm text-secondary-text">
+                On Trip Drivers
+              </div>
+              <CardTitle className="text-2xl font-bold tabular-nums">
+                {analyticsSummaryQuery.isLoading
+                  ? "—"
+                  : (analyticsDrivers?.on_trip_drivers ?? 0)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        </div>
+      )}
 
       {/* Filters */}
       <Card>
