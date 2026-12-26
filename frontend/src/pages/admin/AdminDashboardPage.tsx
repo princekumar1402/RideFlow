@@ -1,10 +1,10 @@
+import { useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   Bell,
   Car,
   CreditCard,
-  Info,
   RefreshCw,
   Scale,
   ScrollText,
@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  useAdminAnalyticsSummaryQuery,
   useAdminAuditLogsQuery,
   useAdminNotificationSummaryQuery,
   useAdminOpenDiscrepanciesQuery,
@@ -72,7 +73,12 @@ function getReconStatusVariant(
 export function AdminDashboardPage() {
   const { user } = useAuth();
   const enabled = Boolean(user);
+  const [lookbackHours, setLookbackHours] = useState<number>(24);
 
+  const analyticsSummaryQuery = useAdminAnalyticsSummaryQuery(
+    lookbackHours,
+    enabled,
+  );
   const pendingDriversQuery = useAdminPendingDriversQuery(enabled);
   const pendingVehiclesQuery = useAdminPendingVehiclesQuery(enabled);
   const pendingPayoutsQuery = useAdminPendingPayoutsQuery(50, 0, enabled);
@@ -82,6 +88,7 @@ export function AdminDashboardPage() {
   const auditLogsQuery = useAdminAuditLogsQuery(10, 0, enabled);
 
   const isAnyRefreshing =
+    analyticsSummaryQuery.isFetching ||
     pendingDriversQuery.isFetching ||
     pendingVehiclesQuery.isFetching ||
     pendingPayoutsQuery.isFetching ||
@@ -92,6 +99,7 @@ export function AdminDashboardPage() {
 
   const handleRefreshAll = () => {
     void Promise.all([
+      analyticsSummaryQuery.refetch(),
       pendingDriversQuery.refetch(),
       pendingVehiclesQuery.refetch(),
       pendingPayoutsQuery.refetch(),
@@ -101,6 +109,8 @@ export function AdminDashboardPage() {
       auditLogsQuery.refetch(),
     ]);
   };
+
+  const analytics = analyticsSummaryQuery.data;
 
   const pendingPayouts = pendingPayoutsQuery.data?.items ?? [];
   const pendingPayoutTotalCount = pendingPayoutsQuery.data?.total ?? 0;
@@ -138,26 +148,112 @@ export function AdminDashboardPage() {
         </Button>
       </div>
 
-      {/* Explicit Backend Gap Notice */}
-      <div
-        role="note"
-        className="flex items-start justify-between gap-3 rounded border border-border bg-surface-subtle px-4 py-3 text-body-sm text-foreground"
-      >
-        <div className="flex items-start gap-2.5">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden={true} />
+      {/* Platform Volume & Financial Summary (API-044) */}
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="font-medium">
-              Live Ride, Trip &amp; Passenger Volume Metrics Unavailable
-            </p>
-            <p className="text-secondary-text">
-              The FastAPI backend does not yet expose global ride, trip, or passenger listing/aggregation endpoints. Only verified admin queue and summary endpoints are displayed below.
+            <CardTitle>Platform Volume &amp; Financial Summary</CardTitle>
+            <p className="mt-1 text-body-sm text-secondary-text">
+              Authoritative platform totals and {lookbackHours === 24 ? "24h" : lookbackHours === 168 ? "7d" : "30d"} activity window.
             </p>
           </div>
-        </div>
-        <Badge variant="neutral" className="shrink-0">
-          Not Supported by API
-        </Badge>
-      </div>
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="analytics-lookback"
+              className="text-xs font-medium text-secondary-text"
+            >
+              Window
+            </label>
+            <select
+              id="analytics-lookback"
+              aria-label="Analytics lookback window"
+              value={lookbackHours}
+              onChange={(e) => setLookbackHours(Number(e.target.value))}
+              className="h-9 rounded border border-border bg-surface px-2.5 text-xs text-foreground"
+            >
+              <option value={24}>24h</option>
+              <option value={168}>7d</option>
+              <option value={720}>30d</option>
+            </select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {analyticsSummaryQuery.isLoading ? (
+            <p className="py-6 text-center text-body-sm text-secondary-text">
+              Loading platform analytics...
+            </p>
+          ) : analyticsSummaryQuery.isError ? (
+            <div className="flex items-center justify-between gap-4 rounded border border-danger/30 bg-danger-container p-4 text-body-sm text-danger-on-container">
+              <p role="alert">
+                {extractApiErrorMessage(
+                  analyticsSummaryQuery.error,
+                  "Failed to load platform analytics summary.",
+                )}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => void analyticsSummaryQuery.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : analytics ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded border border-border bg-surface-subtle p-3">
+                <p className="text-xs font-medium text-secondary-text">
+                  Passengers
+                </p>
+                <p className="mt-1 text-xl font-bold tabular-nums text-foreground">
+                  {analytics.passengers.total_passengers}
+                </p>
+                <p className="mt-1 text-xs text-secondary-text">
+                  {analytics.passengers.active_passengers} active ·{" "}
+                  {analytics.passengers.suspended_passengers} suspended
+                </p>
+              </div>
+              <div className="rounded border border-border bg-surface-subtle p-3">
+                <p className="text-xs font-medium text-secondary-text">
+                  Drivers &amp; Fleet
+                </p>
+                <p className="mt-1 text-xl font-bold tabular-nums text-foreground">
+                  {analytics.drivers.total_drivers}
+                </p>
+                <p className="mt-1 text-xs text-secondary-text">
+                  {analytics.drivers.online_drivers} online ·{" "}
+                  {analytics.drivers.on_trip_drivers} on trip ·{" "}
+                  {analytics.vehicles.verified_vehicles} verified vehicles
+                </p>
+              </div>
+              <div className="rounded border border-border bg-surface-subtle p-3">
+                <p className="text-xs font-medium text-secondary-text">
+                  Rides &amp; Trips
+                </p>
+                <p className="mt-1 text-xl font-bold tabular-nums text-foreground">
+                  {analytics.rides.total_rides} rides / {analytics.trips.total_trips} trips
+                </p>
+                <p className="mt-1 text-xs text-secondary-text">
+                  Window: {analytics.rides.window_rides} rides ·{" "}
+                  {analytics.trips.window_completed_trips} completed trips
+                </p>
+              </div>
+              <div className="rounded border border-border bg-surface-subtle p-3">
+                <p className="text-xs font-medium text-secondary-text">
+                  Captured Revenue
+                </p>
+                <p className="mt-1 text-xl font-bold tabular-nums text-foreground">
+                  {formatInrFromPaise(analytics.payments.total_captured_paise)}
+                </p>
+                <p className="mt-1 text-xs text-secondary-text">
+                  Window: {formatInrFromPaise(analytics.payments.window_captured_paise)} ·{" "}
+                  Refunded: {formatInrFromPaise(analytics.refunds.total_refunded_paise)}
+                </p>
+              </div>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
 
       {/* Top 4 Operational KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

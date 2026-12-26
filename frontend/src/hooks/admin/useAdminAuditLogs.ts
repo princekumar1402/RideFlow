@@ -13,6 +13,9 @@ export interface AdminAuditLogQueryParams {
   action?: string;
   target_type?: string;
   admin_user_id?: string;
+  target_user_id?: string;
+  created_from?: string;
+  created_to?: string;
   limit?: number;
   offset?: number;
 }

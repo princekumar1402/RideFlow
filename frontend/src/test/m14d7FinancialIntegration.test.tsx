@@ -586,7 +586,7 @@ describe("M14D.7 Financial Frontend Integration", () => {
       queryClient.getQueryData(["passenger", "payments", "list", "all"]),
     ).toBeDefined();
 
-    await user.click(screen.getByRole("button", { name: /Sign Out/i }));
+    await user.click(await screen.findByRole("button", { name: /Sign Out/i }));
     await waitFor(() => {
       expect(
         queryClient.getQueryData(["passenger", "payments", "list", "all"]),

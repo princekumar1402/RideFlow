@@ -182,6 +182,7 @@ describe("M13.2E Admin Dispatch, Rides, Payments & Passengers", () => {
     expect(
       await screen.findByRole("heading", { name: "Dispatch Monitoring" }),
     ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Direct Lookup" }));
     expect(screen.getByText("Backend Scope Notice")).toBeInTheDocument();
 
     // Invalid UUID shows alert without calling backend
@@ -190,7 +191,7 @@ describe("M13.2E Admin Dispatch, Rides, Payments & Passengers", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Enter a valid UUID for Dispatch ID.",
     );
-    expect(requestedUrls.some((u) => u.includes("/dispatch"))).toBe(false);
+    expect(requestedUrls.some((u) => u.startsWith("GET /dispatch/"))).toBe(false);
 
     // Error + Retry flow
     failDispatchOnce = true;
@@ -287,6 +288,7 @@ describe("M13.2E Admin Dispatch, Rides, Payments & Passengers", () => {
     expect(
       await screen.findByRole("heading", { name: "Ride & Trip Monitoring" }),
     ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Direct Lookup" }));
 
     await user.type(screen.getByLabelText("Trip UUID"), TRIP_UUID);
     await user.click(screen.getByRole("button", { name: "Lookup Trip" }));
@@ -459,6 +461,14 @@ describe("M13.2E Admin Dispatch, Rides, Payments & Passengers", () => {
           role: "admin",
         });
       }
+      if (url === "/admin/passengers") {
+        return makeResponse(config, 200, {
+          items: [],
+          total: 0,
+          limit: 20,
+          offset: 0,
+        });
+      }
       return makeResponse(config, 200, {});
     };
 
@@ -468,16 +478,10 @@ describe("M13.2E Admin Dispatch, Rides, Payments & Passengers", () => {
       await screen.findByRole("heading", { name: "Passenger Management" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Backend API Not Available"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Passenger List & Management Endpoints Are Not Implemented",
+      await screen.findByText(
+        "No passenger accounts match the selected filters.",
       ),
     ).toBeInTheDocument();
-    expect(
-      requestedUrls.some((u) => u.includes("passenger")),
-    ).toBe(false);
   });
 
   it("renders AdminNotFoundPage for unknown /admin/* routes instead of silently rendering the dashboard", async () => {

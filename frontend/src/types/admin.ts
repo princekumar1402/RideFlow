@@ -125,7 +125,7 @@ export interface AdminVehicleListResponse {
   offset: number;
 }
 
-export type AdminAuditTargetType = "driver_profile" | "vehicle";
+export type AdminAuditTargetType = "driver_profile" | "vehicle" | "passenger_user";
 
 export type AdminAuditAction =
   | "driver_approved"
@@ -135,7 +135,36 @@ export type AdminAuditAction =
   | "vehicle_verified"
   | "vehicle_rejected"
   | "vehicle_suspended"
-  | "vehicle_reinstated";
+  | "vehicle_reinstated"
+  | "passenger_suspended"
+  | "passenger_activated";
+
+export interface AdminPassengerSummary {
+  user_id: string;
+  email: string;
+  user_full_name: string | null;
+  is_active: boolean;
+  email_verified_at: string | null;
+  has_profile: boolean;
+  passenger_profile_id: string | null;
+  profile_full_name: string | null;
+  phone_number: string | null;
+  ride_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminPassengerDetail extends AdminPassengerSummary {
+  completed_trips_count: number;
+  active_ride_id: string | null;
+}
+
+export interface AdminPassengerListResponse {
+  items: AdminPassengerSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
 
 export interface AdminAuditLogRead {
   id: string;
@@ -468,4 +497,214 @@ export interface AdminRefundRead {
   failed_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface AdminRideSummary {
+  id: string;
+  passenger_id: string;
+  passenger_display_name: string | null;
+  pickup_address: string;
+  dropoff_address: string;
+  ride_type: string;
+  passenger_count: number;
+  status: string;
+  requested_at: string;
+  expires_at: string;
+  created_at: string;
+  trip_id: string | null;
+  dispatch_id: string | null;
+}
+
+export interface AdminTripSummary {
+  id: string;
+  ride_request_id: string;
+  dispatch_id: string;
+  passenger_id: string;
+  driver_profile_id: string;
+  passenger_display_name: string | null;
+  driver_display_name: string | null;
+  pickup_address: string | null;
+  dropoff_address: string | null;
+  status: string;
+  total_amount_paise: number | null;
+  accepted_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  created_at: string;
+}
+
+export interface AdminAnalyticsSummaryResponse {
+  lookback_hours: number;
+  generated_at: string;
+  passengers: {
+    total_passengers: number;
+    active_passengers: number;
+    suspended_passengers: number;
+  };
+  drivers: {
+    total_drivers: number;
+    pending_drivers: number;
+    approved_drivers: number;
+    rejected_drivers: number;
+    suspended_drivers: number;
+    online_drivers: number;
+    on_trip_drivers: number;
+    offline_drivers: number;
+  };
+  vehicles: {
+    total_vehicles: number;
+    pending_vehicles: number;
+    verified_vehicles: number;
+    rejected_vehicles: number;
+    suspended_vehicles: number;
+    active_vehicles: number;
+  };
+  rides: {
+    total_rides: number;
+    requested_rides: number;
+    completed_rides: number;
+    cancelled_rides: number;
+    expired_rides: number;
+    window_rides: number;
+  };
+  trips: {
+    total_trips: number;
+    created_trips: number;
+    accepted_trips: number;
+    in_progress_trips: number;
+    completed_trips: number;
+    cancelled_trips: number;
+    window_trips: number;
+    window_completed_trips: number;
+  };
+  dispatches: {
+    total_dispatches: number;
+    searching_dispatches: number;
+    matched_dispatches: number;
+    completed_dispatches: number;
+    no_drivers_found_dispatches: number;
+    cancelled_dispatches: number;
+    expired_dispatches: number;
+  };
+  payments: {
+    total_payments: number;
+    captured_payments: number;
+    failed_payments: number;
+    total_captured_paise: number;
+    window_captured_paise: number;
+  };
+  refunds: {
+    total_refunds: number;
+    succeeded_refunds: number;
+    pending_refunds: number;
+    failed_refunds: number;
+    total_refunded_paise: number;
+  };
+  payouts: {
+    total_payouts: number;
+    pending_payouts: number;
+    paid_payouts: number;
+    failed_payouts: number;
+    pending_payout_paise: number;
+    paid_payout_paise: number;
+  };
+  reconciliation: {
+    open_discrepancies: number;
+  };
+}
+
+export interface AdminDispatchSummary {
+  id: string;
+  ride_request_id: string;
+  driver_profile_id: string | null;
+  driver_display_name: string | null;
+  status: string;
+  candidate_distance: number | null;
+  attempt_count: number;
+  latest_attempt_number: number | null;
+  assigned_at: string | null;
+  offer_expires_at: string | null;
+  cancelled_at: string | null;
+  created_at: string;
+}
+
+export interface AdminAnalyticsSummaryResponse {
+  lookback_hours: number;
+  generated_at: string;
+  passengers: {
+    total_passengers: number;
+    active_passengers: number;
+    suspended_passengers: number;
+  };
+  drivers: {
+    total_drivers: number;
+    pending_drivers: number;
+    approved_drivers: number;
+    rejected_drivers: number;
+    suspended_drivers: number;
+    online_drivers: number;
+    on_trip_drivers: number;
+    offline_drivers: number;
+  };
+  vehicles: {
+    total_vehicles: number;
+    pending_vehicles: number;
+    verified_vehicles: number;
+    rejected_vehicles: number;
+    suspended_vehicles: number;
+    active_vehicles: number;
+  };
+  rides: {
+    total_rides: number;
+    requested_rides: number;
+    completed_rides: number;
+    cancelled_rides: number;
+    expired_rides: number;
+    window_rides: number;
+  };
+  trips: {
+    total_trips: number;
+    created_trips: number;
+    accepted_trips: number;
+    in_progress_trips: number;
+    completed_trips: number;
+    cancelled_trips: number;
+    window_trips: number;
+    window_completed_trips: number;
+  };
+  dispatches: {
+    total_dispatches: number;
+    searching_dispatches: number;
+    matched_dispatches: number;
+    completed_dispatches: number;
+    no_drivers_found_dispatches: number;
+    cancelled_dispatches: number;
+    expired_dispatches: number;
+  };
+  payments: {
+    total_payments: number;
+    captured_payments: number;
+    failed_payments: number;
+    total_captured_paise: number;
+    window_captured_paise: number;
+  };
+  refunds: {
+    total_refunds: number;
+    succeeded_refunds: number;
+    pending_refunds: number;
+    failed_refunds: number;
+    total_refunded_paise: number;
+  };
+  payouts: {
+    total_payouts: number;
+    pending_payouts: number;
+    paid_payouts: number;
+    failed_payouts: number;
+    pending_payout_paise: number;
+    paid_payout_paise: number;
+  };
+  reconciliation: {
+    open_discrepancies: number;
+  };
 }

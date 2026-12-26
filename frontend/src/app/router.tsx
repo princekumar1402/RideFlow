@@ -106,6 +106,11 @@ const AdminPassengersPage = lazy(() =>
     default: m.AdminPassengersPage,
   })),
 );
+const AdminPassengerDetailPage = lazy(() =>
+  import("@/pages/admin/AdminPassengerDetailPage").then((m) => ({
+    default: m.AdminPassengerDetailPage,
+  })),
+);
 const AdminPayoutsPage = lazy(() =>
   import("@/pages/admin/AdminPayoutsPage").then((m) => ({
     default: m.AdminPayoutsPage,
@@ -324,6 +329,10 @@ export const appRoutes: RouteObject[] = [
           {
             path: "passengers",
             element: withAdminSuspense(AdminPassengersPage),
+          },
+          {
+            path: "passengers/:userId",
+            element: withAdminSuspense(AdminPassengerDetailPage),
           },
           {
             path: "payouts",

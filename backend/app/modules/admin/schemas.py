@@ -14,7 +14,11 @@ from app.modules.drivers.models import (
     DriverAvailabilityStatus,
     DriverOnboardingStatus,
 )
+from app.modules.dispatch.models import DispatchStatus
+from app.modules.rides.models import RideRequestStatus, RideType
+from app.modules.trips.models import TripStatus
 from app.modules.vehicles.models import VehicleType, VehicleVerificationStatus
+from app.schemas.pagination import PaginatedResponse
 from app.utils.validators import validate_optional_notes, validate_trimmed_text
 
 
@@ -116,6 +120,206 @@ class AdminDriverListResponse(BaseModel):
     offset: int
 
 
+class AdminPassengerSummary(BaseModel):
+    """Safe Admin passenger directory row (never exposes credentials or pickup/emergency PII)."""
+
+    user_id: uuid.UUID
+    email: str
+    user_full_name: str | None
+    is_active: bool
+    email_verified_at: datetime | None
+    has_profile: bool
+    passenger_profile_id: uuid.UUID | None
+    profile_full_name: str | None
+    phone_number: str | None
+    ride_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminPassengerDetail(AdminPassengerSummary):
+    """Admin passenger governance detail view (excludes emergency contacts & pickup notes)."""
+
+    completed_trips_count: int
+    active_ride_id: uuid.UUID | None
+
+
+class AdminPassengerListResponse(BaseModel):
+    """Standard paginated passenger directory response."""
+
+    items: list[AdminPassengerSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class AdminRideSummary(BaseModel):
+    """Privacy-safe Admin global ride request list row."""
+
+    id: uuid.UUID
+    passenger_id: uuid.UUID
+    passenger_display_name: str | None
+    pickup_address: str
+    dropoff_address: str
+    ride_type: RideType
+    passenger_count: int
+    status: RideRequestStatus
+    requested_at: datetime
+    expires_at: datetime
+    created_at: datetime
+    trip_id: uuid.UUID | None
+    dispatch_id: uuid.UUID | None
+
+
+AdminRideListResponse = PaginatedResponse[AdminRideSummary]
+
+
+class AdminTripSummary(BaseModel):
+    """Privacy-safe Admin global trip list row."""
+
+    id: uuid.UUID
+    ride_request_id: uuid.UUID
+    dispatch_id: uuid.UUID
+    passenger_id: uuid.UUID
+    driver_profile_id: uuid.UUID
+    passenger_display_name: str | None
+    driver_display_name: str | None
+    pickup_address: str | None
+    dropoff_address: str | None
+    status: TripStatus
+    total_amount_paise: int | None
+    accepted_at: datetime | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    cancelled_at: datetime | None
+    created_at: datetime
+
+
+AdminTripListResponse = PaginatedResponse[AdminTripSummary]
+
+
+class AdminDispatchSummary(BaseModel):
+    """Privacy-safe Admin global dispatch queue row."""
+
+    id: uuid.UUID
+    ride_request_id: uuid.UUID
+    driver_profile_id: uuid.UUID | None
+    driver_display_name: str | None
+    status: DispatchStatus
+    candidate_distance: float | None
+    attempt_count: int
+    latest_attempt_number: int | None
+    assigned_at: datetime | None
+    offer_expires_at: datetime | None
+    cancelled_at: datetime | None
+    created_at: datetime
+
+
+AdminDispatchListResponse = PaginatedResponse[AdminDispatchSummary]
+
+
+class AdminAnalyticsPassengersSummary(BaseModel):
+    total_passengers: int
+    active_passengers: int
+    suspended_passengers: int
+
+
+class AdminAnalyticsDriversSummary(BaseModel):
+    total_drivers: int
+    pending_drivers: int
+    approved_drivers: int
+    rejected_drivers: int
+    suspended_drivers: int
+    online_drivers: int
+    on_trip_drivers: int
+    offline_drivers: int
+
+
+class AdminAnalyticsVehiclesSummary(BaseModel):
+    total_vehicles: int
+    pending_vehicles: int
+    verified_vehicles: int
+    rejected_vehicles: int
+    suspended_vehicles: int
+    active_vehicles: int
+
+
+class AdminAnalyticsRidesSummary(BaseModel):
+    total_rides: int
+    requested_rides: int
+    completed_rides: int
+    cancelled_rides: int
+    expired_rides: int
+    window_rides: int
+
+
+class AdminAnalyticsTripsSummary(BaseModel):
+    total_trips: int
+    created_trips: int
+    accepted_trips: int
+    in_progress_trips: int
+    completed_trips: int
+    cancelled_trips: int
+    window_trips: int
+    window_completed_trips: int
+
+
+class AdminAnalyticsDispatchesSummary(BaseModel):
+    total_dispatches: int
+    searching_dispatches: int
+    matched_dispatches: int
+    completed_dispatches: int
+    no_drivers_found_dispatches: int
+    cancelled_dispatches: int
+    expired_dispatches: int
+
+
+class AdminAnalyticsPaymentsSummary(BaseModel):
+    total_payments: int
+    captured_payments: int
+    failed_payments: int
+    total_captured_paise: int
+    window_captured_paise: int
+
+
+class AdminAnalyticsRefundsSummary(BaseModel):
+    total_refunds: int
+    succeeded_refunds: int
+    pending_refunds: int
+    failed_refunds: int
+    total_refunded_paise: int
+
+
+class AdminAnalyticsPayoutsSummary(BaseModel):
+    total_payouts: int
+    pending_payouts: int
+    paid_payouts: int
+    failed_payouts: int
+    pending_payout_paise: int
+    paid_payout_paise: int
+
+
+class AdminAnalyticsReconciliationSummary(BaseModel):
+    open_discrepancies: int
+
+
+class AdminAnalyticsSummaryResponse(BaseModel):
+    """Authoritative platform-wide operational and financial analytics summary."""
+
+    lookback_hours: int
+    generated_at: datetime
+    passengers: AdminAnalyticsPassengersSummary
+    drivers: AdminAnalyticsDriversSummary
+    vehicles: AdminAnalyticsVehiclesSummary
+    rides: AdminAnalyticsRidesSummary
+    trips: AdminAnalyticsTripsSummary
+    dispatches: AdminAnalyticsDispatchesSummary
+    payments: AdminAnalyticsPaymentsSummary
+    refunds: AdminAnalyticsRefundsSummary
+    payouts: AdminAnalyticsPayoutsSummary
+    reconciliation: AdminAnalyticsReconciliationSummary
+
+
 # ---------------------------------------------------------------------------
 # Vehicle Administration Schemas
 # ---------------------------------------------------------------------------
@@ -184,6 +388,206 @@ class AdminVehicleListResponse(BaseModel):
     offset: int
 
 
+class AdminPassengerSummary(BaseModel):
+    """Safe Admin passenger directory row (never exposes credentials or pickup/emergency PII)."""
+
+    user_id: uuid.UUID
+    email: str
+    user_full_name: str | None
+    is_active: bool
+    email_verified_at: datetime | None
+    has_profile: bool
+    passenger_profile_id: uuid.UUID | None
+    profile_full_name: str | None
+    phone_number: str | None
+    ride_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminPassengerDetail(AdminPassengerSummary):
+    """Admin passenger governance detail view (excludes emergency contacts & pickup notes)."""
+
+    completed_trips_count: int
+    active_ride_id: uuid.UUID | None
+
+
+class AdminPassengerListResponse(BaseModel):
+    """Standard paginated passenger directory response."""
+
+    items: list[AdminPassengerSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class AdminRideSummary(BaseModel):
+    """Privacy-safe Admin global ride request list row."""
+
+    id: uuid.UUID
+    passenger_id: uuid.UUID
+    passenger_display_name: str | None
+    pickup_address: str
+    dropoff_address: str
+    ride_type: RideType
+    passenger_count: int
+    status: RideRequestStatus
+    requested_at: datetime
+    expires_at: datetime
+    created_at: datetime
+    trip_id: uuid.UUID | None
+    dispatch_id: uuid.UUID | None
+
+
+AdminRideListResponse = PaginatedResponse[AdminRideSummary]
+
+
+class AdminTripSummary(BaseModel):
+    """Privacy-safe Admin global trip list row."""
+
+    id: uuid.UUID
+    ride_request_id: uuid.UUID
+    dispatch_id: uuid.UUID
+    passenger_id: uuid.UUID
+    driver_profile_id: uuid.UUID
+    passenger_display_name: str | None
+    driver_display_name: str | None
+    pickup_address: str | None
+    dropoff_address: str | None
+    status: TripStatus
+    total_amount_paise: int | None
+    accepted_at: datetime | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    cancelled_at: datetime | None
+    created_at: datetime
+
+
+AdminTripListResponse = PaginatedResponse[AdminTripSummary]
+
+
+class AdminDispatchSummary(BaseModel):
+    """Privacy-safe Admin global dispatch queue row."""
+
+    id: uuid.UUID
+    ride_request_id: uuid.UUID
+    driver_profile_id: uuid.UUID | None
+    driver_display_name: str | None
+    status: DispatchStatus
+    candidate_distance: float | None
+    attempt_count: int
+    latest_attempt_number: int | None
+    assigned_at: datetime | None
+    offer_expires_at: datetime | None
+    cancelled_at: datetime | None
+    created_at: datetime
+
+
+AdminDispatchListResponse = PaginatedResponse[AdminDispatchSummary]
+
+
+class AdminAnalyticsPassengersSummary(BaseModel):
+    total_passengers: int
+    active_passengers: int
+    suspended_passengers: int
+
+
+class AdminAnalyticsDriversSummary(BaseModel):
+    total_drivers: int
+    pending_drivers: int
+    approved_drivers: int
+    rejected_drivers: int
+    suspended_drivers: int
+    online_drivers: int
+    on_trip_drivers: int
+    offline_drivers: int
+
+
+class AdminAnalyticsVehiclesSummary(BaseModel):
+    total_vehicles: int
+    pending_vehicles: int
+    verified_vehicles: int
+    rejected_vehicles: int
+    suspended_vehicles: int
+    active_vehicles: int
+
+
+class AdminAnalyticsRidesSummary(BaseModel):
+    total_rides: int
+    requested_rides: int
+    completed_rides: int
+    cancelled_rides: int
+    expired_rides: int
+    window_rides: int
+
+
+class AdminAnalyticsTripsSummary(BaseModel):
+    total_trips: int
+    created_trips: int
+    accepted_trips: int
+    in_progress_trips: int
+    completed_trips: int
+    cancelled_trips: int
+    window_trips: int
+    window_completed_trips: int
+
+
+class AdminAnalyticsDispatchesSummary(BaseModel):
+    total_dispatches: int
+    searching_dispatches: int
+    matched_dispatches: int
+    completed_dispatches: int
+    no_drivers_found_dispatches: int
+    cancelled_dispatches: int
+    expired_dispatches: int
+
+
+class AdminAnalyticsPaymentsSummary(BaseModel):
+    total_payments: int
+    captured_payments: int
+    failed_payments: int
+    total_captured_paise: int
+    window_captured_paise: int
+
+
+class AdminAnalyticsRefundsSummary(BaseModel):
+    total_refunds: int
+    succeeded_refunds: int
+    pending_refunds: int
+    failed_refunds: int
+    total_refunded_paise: int
+
+
+class AdminAnalyticsPayoutsSummary(BaseModel):
+    total_payouts: int
+    pending_payouts: int
+    paid_payouts: int
+    failed_payouts: int
+    pending_payout_paise: int
+    paid_payout_paise: int
+
+
+class AdminAnalyticsReconciliationSummary(BaseModel):
+    open_discrepancies: int
+
+
+class AdminAnalyticsSummaryResponse(BaseModel):
+    """Authoritative platform-wide operational and financial analytics summary."""
+
+    lookback_hours: int
+    generated_at: datetime
+    passengers: AdminAnalyticsPassengersSummary
+    drivers: AdminAnalyticsDriversSummary
+    vehicles: AdminAnalyticsVehiclesSummary
+    rides: AdminAnalyticsRidesSummary
+    trips: AdminAnalyticsTripsSummary
+    dispatches: AdminAnalyticsDispatchesSummary
+    payments: AdminAnalyticsPaymentsSummary
+    refunds: AdminAnalyticsRefundsSummary
+    payouts: AdminAnalyticsPayoutsSummary
+    reconciliation: AdminAnalyticsReconciliationSummary
+
+
 # ---------------------------------------------------------------------------
 # Audit Log Schemas
 # ---------------------------------------------------------------------------
@@ -213,3 +617,203 @@ class AdminAuditLogListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class AdminPassengerSummary(BaseModel):
+    """Safe Admin passenger directory row (never exposes credentials or pickup/emergency PII)."""
+
+    user_id: uuid.UUID
+    email: str
+    user_full_name: str | None
+    is_active: bool
+    email_verified_at: datetime | None
+    has_profile: bool
+    passenger_profile_id: uuid.UUID | None
+    profile_full_name: str | None
+    phone_number: str | None
+    ride_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminPassengerDetail(AdminPassengerSummary):
+    """Admin passenger governance detail view (excludes emergency contacts & pickup notes)."""
+
+    completed_trips_count: int
+    active_ride_id: uuid.UUID | None
+
+
+class AdminPassengerListResponse(BaseModel):
+    """Standard paginated passenger directory response."""
+
+    items: list[AdminPassengerSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class AdminRideSummary(BaseModel):
+    """Privacy-safe Admin global ride request list row."""
+
+    id: uuid.UUID
+    passenger_id: uuid.UUID
+    passenger_display_name: str | None
+    pickup_address: str
+    dropoff_address: str
+    ride_type: RideType
+    passenger_count: int
+    status: RideRequestStatus
+    requested_at: datetime
+    expires_at: datetime
+    created_at: datetime
+    trip_id: uuid.UUID | None
+    dispatch_id: uuid.UUID | None
+
+
+AdminRideListResponse = PaginatedResponse[AdminRideSummary]
+
+
+class AdminTripSummary(BaseModel):
+    """Privacy-safe Admin global trip list row."""
+
+    id: uuid.UUID
+    ride_request_id: uuid.UUID
+    dispatch_id: uuid.UUID
+    passenger_id: uuid.UUID
+    driver_profile_id: uuid.UUID
+    passenger_display_name: str | None
+    driver_display_name: str | None
+    pickup_address: str | None
+    dropoff_address: str | None
+    status: TripStatus
+    total_amount_paise: int | None
+    accepted_at: datetime | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    cancelled_at: datetime | None
+    created_at: datetime
+
+
+AdminTripListResponse = PaginatedResponse[AdminTripSummary]
+
+
+class AdminDispatchSummary(BaseModel):
+    """Privacy-safe Admin global dispatch queue row."""
+
+    id: uuid.UUID
+    ride_request_id: uuid.UUID
+    driver_profile_id: uuid.UUID | None
+    driver_display_name: str | None
+    status: DispatchStatus
+    candidate_distance: float | None
+    attempt_count: int
+    latest_attempt_number: int | None
+    assigned_at: datetime | None
+    offer_expires_at: datetime | None
+    cancelled_at: datetime | None
+    created_at: datetime
+
+
+AdminDispatchListResponse = PaginatedResponse[AdminDispatchSummary]
+
+
+class AdminAnalyticsPassengersSummary(BaseModel):
+    total_passengers: int
+    active_passengers: int
+    suspended_passengers: int
+
+
+class AdminAnalyticsDriversSummary(BaseModel):
+    total_drivers: int
+    pending_drivers: int
+    approved_drivers: int
+    rejected_drivers: int
+    suspended_drivers: int
+    online_drivers: int
+    on_trip_drivers: int
+    offline_drivers: int
+
+
+class AdminAnalyticsVehiclesSummary(BaseModel):
+    total_vehicles: int
+    pending_vehicles: int
+    verified_vehicles: int
+    rejected_vehicles: int
+    suspended_vehicles: int
+    active_vehicles: int
+
+
+class AdminAnalyticsRidesSummary(BaseModel):
+    total_rides: int
+    requested_rides: int
+    completed_rides: int
+    cancelled_rides: int
+    expired_rides: int
+    window_rides: int
+
+
+class AdminAnalyticsTripsSummary(BaseModel):
+    total_trips: int
+    created_trips: int
+    accepted_trips: int
+    in_progress_trips: int
+    completed_trips: int
+    cancelled_trips: int
+    window_trips: int
+    window_completed_trips: int
+
+
+class AdminAnalyticsDispatchesSummary(BaseModel):
+    total_dispatches: int
+    searching_dispatches: int
+    matched_dispatches: int
+    completed_dispatches: int
+    no_drivers_found_dispatches: int
+    cancelled_dispatches: int
+    expired_dispatches: int
+
+
+class AdminAnalyticsPaymentsSummary(BaseModel):
+    total_payments: int
+    captured_payments: int
+    failed_payments: int
+    total_captured_paise: int
+    window_captured_paise: int
+
+
+class AdminAnalyticsRefundsSummary(BaseModel):
+    total_refunds: int
+    succeeded_refunds: int
+    pending_refunds: int
+    failed_refunds: int
+    total_refunded_paise: int
+
+
+class AdminAnalyticsPayoutsSummary(BaseModel):
+    total_payouts: int
+    pending_payouts: int
+    paid_payouts: int
+    failed_payouts: int
+    pending_payout_paise: int
+    paid_payout_paise: int
+
+
+class AdminAnalyticsReconciliationSummary(BaseModel):
+    open_discrepancies: int
+
+
+class AdminAnalyticsSummaryResponse(BaseModel):
+    """Authoritative platform-wide operational and financial analytics summary."""
+
+    lookback_hours: int
+    generated_at: datetime
+    passengers: AdminAnalyticsPassengersSummary
+    drivers: AdminAnalyticsDriversSummary
+    vehicles: AdminAnalyticsVehiclesSummary
+    rides: AdminAnalyticsRidesSummary
+    trips: AdminAnalyticsTripsSummary
+    dispatches: AdminAnalyticsDispatchesSummary
+    payments: AdminAnalyticsPaymentsSummary
+    refunds: AdminAnalyticsRefundsSummary
+    payouts: AdminAnalyticsPayoutsSummary
+    reconciliation: AdminAnalyticsReconciliationSummary

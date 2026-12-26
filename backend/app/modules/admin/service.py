@@ -11,7 +11,7 @@ Implements:
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 
@@ -20,26 +20,50 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.admin.models import AdminAuditAction, AdminAuditTargetType
 from app.modules.admin.repository import AdminRepository
 from app.modules.admin.schemas import (
+    AdminAnalyticsDispatchesSummary,
+    AdminAnalyticsDriversSummary,
+    AdminAnalyticsPassengersSummary,
+    AdminAnalyticsPaymentsSummary,
+    AdminAnalyticsPayoutsSummary,
+    AdminAnalyticsReconciliationSummary,
+    AdminAnalyticsRefundsSummary,
+    AdminAnalyticsRidesSummary,
+    AdminAnalyticsSummaryResponse,
+    AdminAnalyticsTripsSummary,
+    AdminAnalyticsVehiclesSummary,
     AdminAuditLogListResponse,
     AdminAuditLogRead,
+    AdminDispatchListResponse,
+    AdminDispatchSummary,
     AdminDriverDetail,
     AdminDriverListResponse,
     AdminDriverSummary,
     AdminDriverVehicleSummary,
     AdminOptionalReasonRequest,
+    AdminPassengerDetail,
+    AdminPassengerListResponse,
+    AdminPassengerSummary,
     AdminReasonRequest,
+    AdminRideListResponse,
+    AdminRideSummary,
+    AdminTripListResponse,
+    AdminTripSummary,
     AdminVehicleDetail,
     AdminVehicleDriverSummary,
     AdminVehicleListResponse,
     AdminVehicleSummary,
 )
+from app.modules.auth.repository import RefreshTokenRepository
+from app.modules.dispatch.models import DispatchStatus
 from app.modules.drivers.models import (
     DriverApprovalStatus,
     DriverAvailabilityStatus,
     DriverOnboardingStatus,
     DriverProfile,
 )
-from app.modules.users.models import User, UserRole
+from app.modules.rides.models import RideRequestStatus, RideType
+from app.modules.trips.models import TripStatus
+from app.modules.users.models import PassengerProfile, User, UserRole
 from app.modules.vehicles.models import Vehicle, VehicleType, VehicleVerificationStatus
 
 logger = logging.getLogger(__name__)
@@ -819,23 +843,414 @@ class AdminService:
         action: AdminAuditAction | None = None,
         target_type: AdminAuditTargetType | None = None,
         admin_user_id: uuid.UUID | None = None,
+        target_user_id: uuid.UUID | None = None,
         target_driver_profile_id: uuid.UUID | None = None,
         target_vehicle_id: uuid.UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> AdminAuditLogListResponse:
         self._ensure_admin(admin_user)
+        normalized_from = self._normalize_utc(created_from)
+        normalized_to = self._normalize_utc(created_to)
+        self._validate_date_range(normalized_from, normalized_to)
         rows, total = await self.repo.list_audit_logs(
             action=action,
             target_type=target_type,
             admin_user_id=admin_user_id,
+            target_user_id=target_user_id,
             target_driver_profile_id=target_driver_profile_id,
             target_vehicle_id=target_vehicle_id,
+            created_from=normalized_from,
+            created_to=normalized_to,
             limit=limit,
             offset=offset,
         )
         return AdminAuditLogListResponse(
             items=[AdminAuditLogRead.model_validate(entry) for entry in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def get_analytics_summary(
+        self,
+        admin_user: User,
+        *,
+        lookback_hours: int = 24,
+    ) -> AdminAnalyticsSummaryResponse:
+        self._ensure_admin(admin_user)
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(hours=lookback_hours)
+        agg = await self.repo.get_platform_analytics_summary(cutoff=cutoff)
+        return AdminAnalyticsSummaryResponse(
+            lookback_hours=lookback_hours,
+            generated_at=now,
+            passengers=AdminAnalyticsPassengersSummary(**agg["passengers"]),
+            drivers=AdminAnalyticsDriversSummary(**agg["drivers"]),
+            vehicles=AdminAnalyticsVehiclesSummary(**agg["vehicles"]),
+            rides=AdminAnalyticsRidesSummary(**agg["rides"]),
+            trips=AdminAnalyticsTripsSummary(**agg["trips"]),
+            dispatches=AdminAnalyticsDispatchesSummary(**agg["dispatches"]),
+            payments=AdminAnalyticsPaymentsSummary(**agg["payments"]),
+            refunds=AdminAnalyticsRefundsSummary(**agg["refunds"]),
+            payouts=AdminAnalyticsPayoutsSummary(**agg["payouts"]),
+            reconciliation=AdminAnalyticsReconciliationSummary(
+                **agg["reconciliation"]
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # Passenger Administration (M15.1)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _to_passenger_summary(
+        user: User,
+        profile: PassengerProfile | None,
+        ride_count: int,
+    ) -> AdminPassengerSummary:
+        return AdminPassengerSummary(
+            user_id=user.id,
+            email=user.email,
+            user_full_name=user.full_name,
+            is_active=user.is_active,
+            email_verified_at=user.email_verified_at,
+            has_profile=profile is not None,
+            passenger_profile_id=profile.id if profile is not None else None,
+            profile_full_name=profile.full_name if profile is not None else None,
+            phone_number=profile.phone_number if profile is not None else None,
+            ride_count=ride_count,
+            created_at=user.created_at,
+            updated_at=user.updated_at,
+        )
+
+    @classmethod
+    def _to_passenger_detail(
+        cls,
+        user: User,
+        profile: PassengerProfile | None,
+        ride_count: int,
+        completed_trips_count: int,
+        active_ride_id: uuid.UUID | None,
+    ) -> AdminPassengerDetail:
+        base = cls._to_passenger_summary(user, profile, ride_count)
+        return AdminPassengerDetail(
+            **base.model_dump(),
+            completed_trips_count=completed_trips_count,
+            active_ride_id=active_ride_id,
+        )
+
+    async def list_passengers(
+        self,
+        admin_user: User,
+        *,
+        is_active: bool | None = None,
+        has_profile: bool | None = None,
+        q: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> AdminPassengerListResponse:
+        self._ensure_admin(admin_user)
+        rows, total = await self.repo.list_passengers(
+            is_active=is_active,
+            has_profile=has_profile,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+        return AdminPassengerListResponse(
+            items=[self._to_passenger_summary(u, p, rc) for u, p, rc in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def get_passenger_detail(
+        self,
+        admin_user: User,
+        user_id: uuid.UUID,
+    ) -> AdminPassengerDetail:
+        self._ensure_admin(admin_user)
+        detail = await self.repo.get_passenger_detail(user_id)
+        if detail is None:
+            raise AdminTargetNotFoundError("Passenger account not found.")
+        return self._to_passenger_detail(*detail)
+
+    async def suspend_passenger(
+        self,
+        admin_user: User,
+        user_id: uuid.UUID,
+        payload: AdminReasonRequest,
+    ) -> AdminPassengerDetail:
+        """Suspend a passenger account atomically, revoking JWTs and refresh tokens."""
+        self._ensure_admin(admin_user)
+        now = datetime.now(timezone.utc)
+
+        async with self._transaction():
+            user = await self.repo.get_user_by_id_for_update(user_id)
+            if user is None:
+                raise AdminTargetNotFoundError("Passenger account not found.")
+            self._prevent_self_review(admin_user, user.id)
+
+            if user.role != UserRole.PASSENGER:
+                raise InvalidReviewTransitionError(
+                    "Only passenger accounts can be suspended via passenger controls."
+                )
+            if not user.is_active:
+                raise InvalidReviewTransitionError("Passenger account is already suspended.")
+
+            if await self.repo.has_active_passenger_lifecycle(user.id):
+                raise InvalidReviewTransitionError(
+                    "Cannot suspend a passenger with an active ride, dispatch, or trip."
+                )
+
+            user.is_active = False
+            user.token_version += 1
+            revoked_tokens = await RefreshTokenRepository(
+                self.session
+            ).revoke_all_for_user(user.id, revoked_at=now)
+            await self.session.flush()
+
+            await self.repo.create_audit_log(
+                admin_user_id=admin_user.id,
+                target_type=AdminAuditTargetType.PASSENGER_USER,
+                target_user_id=user.id,
+                target_driver_profile_id=None,
+                target_vehicle_id=None,
+                action=AdminAuditAction.PASSENGER_SUSPENDED,
+                previous_status="active",
+                new_status="suspended",
+                reason=payload.reason,
+                audit_metadata={"revoked_refresh_tokens": revoked_tokens},
+            )
+            detail = await self.repo.get_passenger_detail(user.id)
+            assert detail is not None
+
+        logger.info("Admin %s suspended passenger_user_id=%s", admin_user.id, user_id)
+        return self._to_passenger_detail(*detail)
+
+    async def activate_passenger(
+        self,
+        admin_user: User,
+        user_id: uuid.UUID,
+        payload: AdminReasonRequest,
+    ) -> AdminPassengerDetail:
+        """Reactivate a suspended passenger account without resetting token_version."""
+        self._ensure_admin(admin_user)
+
+        async with self._transaction():
+            user = await self.repo.get_user_by_id_for_update(user_id)
+            if user is None:
+                raise AdminTargetNotFoundError("Passenger account not found.")
+
+            if user.role != UserRole.PASSENGER:
+                raise InvalidReviewTransitionError(
+                    "Only passenger accounts can be activated via passenger controls."
+                )
+            if user.is_active:
+                raise InvalidReviewTransitionError("Passenger account is already active.")
+
+            user.is_active = True
+            await self.session.flush()
+
+            await self.repo.create_audit_log(
+                admin_user_id=admin_user.id,
+                target_type=AdminAuditTargetType.PASSENGER_USER,
+                target_user_id=user.id,
+                target_driver_profile_id=None,
+                target_vehicle_id=None,
+                action=AdminAuditAction.PASSENGER_ACTIVATED,
+                previous_status="suspended",
+                new_status="active",
+                reason=payload.reason,
+                audit_metadata={"token_version": user.token_version},
+            )
+            detail = await self.repo.get_passenger_detail(user.id)
+            assert detail is not None
+
+        logger.info("Admin %s activated passenger_user_id=%s", admin_user.id, user_id)
+        return self._to_passenger_detail(*detail)
+
+    # ------------------------------------------------------------------
+    # Global Operational Lists (M15.2 — Read-Only)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _normalize_utc(value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @staticmethod
+    def _validate_date_range(
+        created_from: datetime | None,
+        created_to: datetime | None,
+    ) -> None:
+        if (
+            created_from is not None
+            and created_to is not None
+            and created_from > created_to
+        ):
+            raise AdminComplianceValidationError(
+                "created_from must be less than or equal to created_to."
+            )
+
+    async def list_rides(
+        self,
+        admin_user: User,
+        *,
+        status: RideRequestStatus | None = None,
+        ride_type: RideType | None = None,
+        passenger_id: uuid.UUID | None = None,
+        q: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> AdminRideListResponse:
+        self._ensure_admin(admin_user)
+        self._validate_date_range(created_from, created_to)
+        rows, total = await self.repo.list_rides(
+            status=status,
+            ride_type=ride_type,
+            passenger_id=passenger_id,
+            q=q,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+        return AdminRideListResponse(
+            items=[
+                AdminRideSummary(
+                    id=ride.id,
+                    passenger_id=ride.passenger_id,
+                    passenger_display_name=passenger_name,
+                    pickup_address=ride.pickup_address,
+                    dropoff_address=ride.dropoff_address,
+                    ride_type=ride.ride_type,
+                    passenger_count=ride.passenger_count,
+                    status=ride.status,
+                    requested_at=ride.requested_at,
+                    expires_at=ride.expires_at,
+                    created_at=ride.created_at,
+                    trip_id=trip_id,
+                    dispatch_id=dispatch_id,
+                )
+                for ride, passenger_name, trip_id, dispatch_id in rows
+            ],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_trips(
+        self,
+        admin_user: User,
+        *,
+        status: TripStatus | None = None,
+        passenger_id: uuid.UUID | None = None,
+        driver_profile_id: uuid.UUID | None = None,
+        q: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> AdminTripListResponse:
+        self._ensure_admin(admin_user)
+        self._validate_date_range(created_from, created_to)
+        rows, total = await self.repo.list_trips(
+            status=status,
+            passenger_id=passenger_id,
+            driver_profile_id=driver_profile_id,
+            q=q,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+        return AdminTripListResponse(
+            items=[
+                AdminTripSummary(
+                    id=trip.id,
+                    ride_request_id=trip.ride_request_id,
+                    dispatch_id=trip.dispatch_id,
+                    passenger_id=trip.passenger_id,
+                    driver_profile_id=trip.driver_profile_id,
+                    passenger_display_name=passenger_name,
+                    driver_display_name=driver_name,
+                    pickup_address=pickup_address,
+                    dropoff_address=dropoff_address,
+                    status=trip.status,
+                    total_amount_paise=total_amount_paise,
+                    accepted_at=trip.accepted_at,
+                    started_at=trip.started_at,
+                    completed_at=trip.completed_at,
+                    cancelled_at=trip.cancelled_at,
+                    created_at=trip.created_at,
+                )
+                for (
+                    trip,
+                    passenger_name,
+                    driver_name,
+                    pickup_address,
+                    dropoff_address,
+                    total_amount_paise,
+                ) in rows
+            ],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_dispatches(
+        self,
+        admin_user: User,
+        *,
+        status: DispatchStatus | None = None,
+        ride_request_id: uuid.UUID | None = None,
+        driver_profile_id: uuid.UUID | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> AdminDispatchListResponse:
+        self._ensure_admin(admin_user)
+        self._validate_date_range(created_from, created_to)
+        rows, total = await self.repo.list_dispatches(
+            status=status,
+            ride_request_id=ride_request_id,
+            driver_profile_id=driver_profile_id,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+        return AdminDispatchListResponse(
+            items=[
+                AdminDispatchSummary(
+                    id=dispatch.id,
+                    ride_request_id=dispatch.ride_request_id,
+                    driver_profile_id=dispatch.driver_profile_id,
+                    driver_display_name=driver_name,
+                    status=dispatch.status,
+                    candidate_distance=dispatch.candidate_distance,
+                    attempt_count=attempt_count,
+                    latest_attempt_number=latest_attempt_number,
+                    assigned_at=dispatch.assigned_at,
+                    offer_expires_at=dispatch.offer_expires_at,
+                    cancelled_at=dispatch.cancelled_at,
+                    created_at=dispatch.created_at,
+                )
+                for (
+                    dispatch,
+                    driver_name,
+                    attempt_count,
+                    latest_attempt_number,
+                ) in rows
+            ],
             total=total,
             limit=limit,
             offset=offset,

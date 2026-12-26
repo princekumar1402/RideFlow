@@ -222,6 +222,31 @@ describe("M13.2B Admin Driver & Vehicle Management", () => {
       if (url.endsWith("/admin/status")) {
         return makeResponse(config, 200, { status: "ok", user_id: "usr-admin-1", role: "admin" });
       }
+      if (url.endsWith("/admin/analytics/summary")) {
+        return makeResponse(config, 200, {
+          lookback_hours: 24,
+          generated_at: "2026-12-25T18:00:00Z",
+          passengers: { total_passengers: 0, active_passengers: 0, suspended_passengers: 0 },
+          drivers: {
+            total_drivers: 21,
+            pending_drivers: 5,
+            approved_drivers: 15,
+            rejected_drivers: 1,
+            suspended_drivers: 0,
+            online_drivers: 8,
+            on_trip_drivers: 3,
+            offline_drivers: 10,
+          },
+          vehicles: { total_vehicles: 0, pending_vehicles: 0, verified_vehicles: 0, rejected_vehicles: 0, suspended_vehicles: 0, active_vehicles: 0 },
+          rides: { total_rides: 0, requested_rides: 0, completed_rides: 0, cancelled_rides: 0, expired_rides: 0, window_rides: 0 },
+          trips: { total_trips: 0, created_trips: 0, accepted_trips: 0, in_progress_trips: 0, completed_trips: 0, cancelled_trips: 0, window_trips: 0, window_completed_trips: 0 },
+          dispatches: { total_dispatches: 0, searching_dispatches: 0, matched_dispatches: 0, completed_dispatches: 0, no_drivers_found_dispatches: 0, cancelled_dispatches: 0, expired_dispatches: 0 },
+          payments: { total_payments: 0, captured_payments: 0, failed_payments: 0, total_captured_paise: 0, window_captured_paise: 0 },
+          refunds: { total_refunds: 0, succeeded_refunds: 0, pending_refunds: 0, failed_refunds: 0, total_refunded_paise: 0 },
+          payouts: { total_payouts: 0, pending_payouts: 0, paid_payouts: 0, failed_payouts: 0, pending_payout_paise: 0, paid_payout_paise: 0 },
+          reconciliation: { open_discrepancies: 0 },
+        });
+      }
       if (url.endsWith("/admin/drivers")) {
         if (shouldFailDrivers) {
           throw makeHttpError(config, 500, { detail: "Driver queue error" });
@@ -296,6 +321,31 @@ describe("M13.2B Admin Driver & Vehicle Management", () => {
       if (url.endsWith("/admin/status")) {
         return makeResponse(config, 200, { status: "ok", user_id: "usr-admin-1", role: "admin" });
       }
+      if (url.endsWith("/admin/analytics/summary")) {
+        return makeResponse(config, 200, {
+          lookback_hours: 24,
+          generated_at: "2026-12-25T18:00:00Z",
+          passengers: { total_passengers: 0, active_passengers: 0, suspended_passengers: 0 },
+          drivers: {
+            total_drivers: 21,
+            pending_drivers: 5,
+            approved_drivers: 15,
+            rejected_drivers: 1,
+            suspended_drivers: 0,
+            online_drivers: 8,
+            on_trip_drivers: 3,
+            offline_drivers: 10,
+          },
+          vehicles: { total_vehicles: 0, pending_vehicles: 0, verified_vehicles: 0, rejected_vehicles: 0, suspended_vehicles: 0, active_vehicles: 0 },
+          rides: { total_rides: 0, requested_rides: 0, completed_rides: 0, cancelled_rides: 0, expired_rides: 0, window_rides: 0 },
+          trips: { total_trips: 0, created_trips: 0, accepted_trips: 0, in_progress_trips: 0, completed_trips: 0, cancelled_trips: 0, window_trips: 0, window_completed_trips: 0 },
+          dispatches: { total_dispatches: 0, searching_dispatches: 0, matched_dispatches: 0, completed_dispatches: 0, no_drivers_found_dispatches: 0, cancelled_dispatches: 0, expired_dispatches: 0 },
+          payments: { total_payments: 0, captured_payments: 0, failed_payments: 0, total_captured_paise: 0, window_captured_paise: 0 },
+          refunds: { total_refunds: 0, succeeded_refunds: 0, pending_refunds: 0, failed_refunds: 0, total_refunded_paise: 0 },
+          payouts: { total_payouts: 0, pending_payouts: 0, paid_payouts: 0, failed_payouts: 0, pending_payout_paise: 0, paid_payout_paise: 0 },
+          reconciliation: { open_discrepancies: 0 },
+        });
+      }
       if (url.endsWith("/admin/drivers/drv-1") && method === "GET") {
         return makeResponse(config, 200, currentDriver);
       }
@@ -352,6 +402,31 @@ describe("M13.2B Admin Driver & Vehicle Management", () => {
       }
       if (url.endsWith("/admin/status")) {
         return makeResponse(config, 200, { status: "ok", user_id: "usr-admin-1", role: "admin" });
+      }
+      if (url.endsWith("/admin/analytics/summary")) {
+        return makeResponse(config, 200, {
+          lookback_hours: 24,
+          generated_at: "2026-12-25T18:00:00Z",
+          passengers: { total_passengers: 0, active_passengers: 0, suspended_passengers: 0 },
+          drivers: {
+            total_drivers: 21,
+            pending_drivers: 5,
+            approved_drivers: 15,
+            rejected_drivers: 1,
+            suspended_drivers: 0,
+            online_drivers: 8,
+            on_trip_drivers: 3,
+            offline_drivers: 10,
+          },
+          vehicles: { total_vehicles: 0, pending_vehicles: 0, verified_vehicles: 0, rejected_vehicles: 0, suspended_vehicles: 0, active_vehicles: 0 },
+          rides: { total_rides: 0, requested_rides: 0, completed_rides: 0, cancelled_rides: 0, expired_rides: 0, window_rides: 0 },
+          trips: { total_trips: 0, created_trips: 0, accepted_trips: 0, in_progress_trips: 0, completed_trips: 0, cancelled_trips: 0, window_trips: 0, window_completed_trips: 0 },
+          dispatches: { total_dispatches: 0, searching_dispatches: 0, matched_dispatches: 0, completed_dispatches: 0, no_drivers_found_dispatches: 0, cancelled_dispatches: 0, expired_dispatches: 0 },
+          payments: { total_payments: 0, captured_payments: 0, failed_payments: 0, total_captured_paise: 0, window_captured_paise: 0 },
+          refunds: { total_refunds: 0, succeeded_refunds: 0, pending_refunds: 0, failed_refunds: 0, total_refunded_paise: 0 },
+          payouts: { total_payouts: 0, pending_payouts: 0, paid_payouts: 0, failed_payouts: 0, pending_payout_paise: 0, paid_payout_paise: 0 },
+          reconciliation: { open_discrepancies: 0 },
+        });
       }
       if (url.endsWith("/admin/vehicles") && method === "GET") {
         const params = (config.params ?? {}) as { verification_status?: string };

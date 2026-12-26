@@ -1,6 +1,7 @@
 import { apiClient } from "@/api/client";
 import type { AdminPaginatedResponse } from "@/api/admin/operations";
 import type {
+  AdminAnalyticsSummaryResponse,
   AdminAuditLogListResponse,
   AdminDeliverySummaryStats,
   AdminDriverListResponse,
@@ -91,10 +92,23 @@ export async function getAdminNotificationSummary(
   return response.data;
 }
 
+export async function getAdminAnalyticsSummary(
+  lookbackHours = 24,
+): Promise<AdminAnalyticsSummaryResponse> {
+  const response = await apiClient.get<AdminAnalyticsSummaryResponse>(
+    "/admin/analytics/summary",
+    { params: { lookback_hours: lookbackHours } },
+  );
+  return response.data;
+}
+
 export async function listAdminAuditLogs(params?: {
   action?: string;
   target_type?: string;
   admin_user_id?: string;
+  target_user_id?: string;
+  created_from?: string;
+  created_to?: string;
   limit?: number;
   offset?: number;
 }): Promise<AdminAuditLogListResponse> {
