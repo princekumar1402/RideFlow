@@ -147,6 +147,13 @@ class Settings(BaseSettings):
     RATE_LIMIT_FARE_ESTIMATE_WINDOW_SECONDS: int = 60
     RATE_LIMIT_WEBHOOK_LIMIT: int = 120
     RATE_LIMIT_WEBHOOK_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_KYC_UPLOAD_LIMIT: int = 10
+    RATE_LIMIT_KYC_UPLOAD_WINDOW_SECONDS: int = 60
+
+    # --- KYC Document Storage (Milestone 16) ---
+    KYC_STORAGE_PROVIDER: str = "local"
+    KYC_LOCAL_STORAGE_DIR: str = "var/private_kyc_storage"
+    KYC_MAX_FILE_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
 
     # --- Ride Booking (Milestone 6) ---
     RIDE_REQUEST_TTL_MINUTES: int = 15

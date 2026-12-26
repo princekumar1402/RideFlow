@@ -9,7 +9,7 @@ Implements:
 - Availability & eligibility invariants and defense-in-depth self-review protection
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import logging
@@ -39,6 +39,8 @@ from app.modules.admin.schemas import (
     AdminDriverListResponse,
     AdminDriverSummary,
     AdminDriverVehicleSummary,
+    AdminKycDocumentDetail,
+    AdminKycDocumentListResponse,
     AdminOptionalReasonRequest,
     AdminPassengerDetail,
     AdminPassengerListResponse,
@@ -55,6 +57,9 @@ from app.modules.admin.schemas import (
 )
 from app.modules.auth.repository import RefreshTokenRepository
 from app.modules.dispatch.models import DispatchStatus
+from app.modules.documents.models import KycDocument, KycDocumentStatus, KycOwnerType
+from app.modules.documents.schemas import KycDocumentListResponse, KycDocumentRead
+from app.modules.documents.storage import DocumentStorageError, get_document_storage
 from app.modules.drivers.models import (
     DriverApprovalStatus,
     DriverAvailabilityStatus,
@@ -1255,3 +1260,209 @@ class AdminService:
             limit=limit,
             offset=offset,
         )
+
+    # ------------------------------------------------------------------
+    # KYC Document Administration (Milestone 16.3)
+    # ------------------------------------------------------------------
+    async def list_kyc_documents(
+        self,
+        admin_user: User,
+        *,
+        owner_type: KycOwnerType | None = None,
+        status: KycDocumentStatus | None = None,
+        category: str | None = None,
+        driver_profile_id: uuid.UUID | None = None,
+        vehicle_id: uuid.UUID | None = None,
+        is_current: bool | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> AdminKycDocumentListResponse:
+        self._ensure_admin(admin_user)
+        items, total = await self.repo.list_kyc_documents(
+            owner_type=owner_type,
+            status=status,
+            category=category,
+            driver_profile_id=driver_profile_id,
+            vehicle_id=vehicle_id,
+            is_current=is_current,
+            limit=limit,
+            offset=offset,
+        )
+        return AdminKycDocumentListResponse(
+            items=[KycDocumentRead.model_validate(item) for item in items],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_driver_kyc_documents(
+        self,
+        admin_user: User,
+        driver_id: uuid.UUID,
+        *,
+        include_history: bool = False,
+    ) -> KycDocumentListResponse:
+        self._ensure_admin(admin_user)
+        profile = await self.repo.get_driver_profile_by_id(driver_id)
+        if profile is None:
+            raise AdminTargetNotFoundError("Driver profile not found.")
+        docs = await self.repo.list_driver_kyc_documents(
+            profile.id, include_history=include_history
+        )
+        return KycDocumentListResponse(
+            items=[KycDocumentRead.model_validate(d) for d in docs],
+            total=len(docs),
+        )
+
+    async def list_vehicle_kyc_documents(
+        self,
+        admin_user: User,
+        vehicle_id: uuid.UUID,
+        *,
+        include_history: bool = False,
+    ) -> KycDocumentListResponse:
+        self._ensure_admin(admin_user)
+        vehicle = await self.repo.get_vehicle_by_id(vehicle_id)
+        if vehicle is None:
+            raise AdminTargetNotFoundError("Vehicle not found.")
+        docs = await self.repo.list_vehicle_kyc_documents(
+            vehicle.id, include_history=include_history
+        )
+        return KycDocumentListResponse(
+            items=[KycDocumentRead.model_validate(d) for d in docs],
+            total=len(docs),
+        )
+
+    async def get_kyc_document_detail(
+        self,
+        admin_user: User,
+        document_id: uuid.UUID,
+    ) -> AdminKycDocumentDetail:
+        self._ensure_admin(admin_user)
+        doc = await self.repo.get_kyc_document_by_id(document_id)
+        if doc is None:
+            raise AdminTargetNotFoundError("KYC document not found.")
+        history = await self.repo.list_kyc_document_history(doc)
+        base = KycDocumentRead.model_validate(doc)
+        return AdminKycDocumentDetail(
+            **base.model_dump(),
+            history=[KycDocumentRead.model_validate(h) for h in history],
+        )
+
+    async def open_kyc_document_stream(
+        self,
+        admin_user: User,
+        document_id: uuid.UUID,
+    ) -> tuple[KycDocument, Iterator[bytes]]:
+        self._ensure_admin(admin_user)
+        doc = await self.repo.get_kyc_document_by_id(document_id)
+        if doc is None:
+            raise AdminTargetNotFoundError("KYC document not found.")
+        try:
+            stream = get_document_storage().open_stream(doc.storage_key)
+        except DocumentStorageError as exc:
+            raise AdminTargetNotFoundError("Stored document file not found.") from exc
+        return doc, stream
+
+    async def approve_kyc_document(
+        self,
+        admin_user: User,
+        document_id: uuid.UUID,
+        payload: AdminOptionalReasonRequest | None = None,
+    ) -> KycDocumentRead:
+        self._ensure_admin(admin_user)
+        reason = payload.reason if payload else None
+
+        async with self._transaction():
+            doc = await self.repo.get_kyc_document_by_id_for_update(document_id)
+            if doc is None:
+                raise AdminTargetNotFoundError("KYC document not found.")
+            profile = await self.repo.get_driver_profile_by_id(doc.driver_profile_id)
+            if profile is None:
+                raise AdminTargetNotFoundError("Owning driver profile not found.")
+            self._prevent_self_review(admin_user, profile.user_id)
+
+            if not doc.is_current or doc.status != KycDocumentStatus.PENDING_REVIEW:
+                raise InvalidReviewTransitionError(
+                    f"Cannot approve document in status '{doc.status.value}' "
+                    f"(is_current={doc.is_current})."
+                )
+
+            previous_status = doc.status.value
+            doc.status = KycDocumentStatus.APPROVED
+            doc.rejection_reason = None
+            doc.reviewed_by_admin_id = admin_user.id
+            doc.reviewed_at = datetime.now(timezone.utc)
+            await self.session.flush()
+
+            await self.repo.create_audit_log(
+                admin_user_id=admin_user.id,
+                target_type=AdminAuditTargetType.KYC_DOCUMENT,
+                target_user_id=profile.user_id,
+                target_driver_profile_id=doc.driver_profile_id,
+                target_vehicle_id=doc.vehicle_id,
+                action=AdminAuditAction.KYC_DOCUMENT_APPROVED,
+                previous_status=previous_status,
+                new_status=doc.status.value,
+                reason=reason,
+                audit_metadata={
+                    "kyc_document_id": str(doc.id),
+                    "owner_type": doc.owner_type.value,
+                    "document_category": doc.document_category,
+                    "version": doc.version,
+                },
+            )
+            await self.session.refresh(doc)
+
+        return KycDocumentRead.model_validate(doc)
+
+    async def reject_kyc_document(
+        self,
+        admin_user: User,
+        document_id: uuid.UUID,
+        payload: AdminReasonRequest,
+    ) -> KycDocumentRead:
+        self._ensure_admin(admin_user)
+
+        async with self._transaction():
+            doc = await self.repo.get_kyc_document_by_id_for_update(document_id)
+            if doc is None:
+                raise AdminTargetNotFoundError("KYC document not found.")
+            profile = await self.repo.get_driver_profile_by_id(doc.driver_profile_id)
+            if profile is None:
+                raise AdminTargetNotFoundError("Owning driver profile not found.")
+            self._prevent_self_review(admin_user, profile.user_id)
+
+            if not doc.is_current or doc.status != KycDocumentStatus.PENDING_REVIEW:
+                raise InvalidReviewTransitionError(
+                    f"Cannot reject document in status '{doc.status.value}' "
+                    f"(is_current={doc.is_current})."
+                )
+
+            previous_status = doc.status.value
+            doc.status = KycDocumentStatus.REJECTED
+            doc.rejection_reason = payload.reason
+            doc.reviewed_by_admin_id = admin_user.id
+            doc.reviewed_at = datetime.now(timezone.utc)
+            await self.session.flush()
+
+            await self.repo.create_audit_log(
+                admin_user_id=admin_user.id,
+                target_type=AdminAuditTargetType.KYC_DOCUMENT,
+                target_user_id=profile.user_id,
+                target_driver_profile_id=doc.driver_profile_id,
+                target_vehicle_id=doc.vehicle_id,
+                action=AdminAuditAction.KYC_DOCUMENT_REJECTED,
+                previous_status=previous_status,
+                new_status=doc.status.value,
+                reason=payload.reason,
+                audit_metadata={
+                    "kyc_document_id": str(doc.id),
+                    "owner_type": doc.owner_type.value,
+                    "document_category": doc.document_category,
+                    "version": doc.version,
+                },
+            )
+            await self.session.refresh(doc)
+
+        return KycDocumentRead.model_validate(doc)

@@ -11,6 +11,7 @@ from app.api.v1.endpoints.health import router as health_router
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
 from app.modules.dispatch.router import router as dispatch_router
+from app.modules.documents.router import router as driver_documents_router
 from app.modules.drivers.router import router as drivers_router
 from app.modules.fares.router import router as fares_router
 from app.modules.notifications.router import (
@@ -42,6 +43,9 @@ api_router.include_router(users_router, prefix="/users", tags=["users"])
 # Drivers & Vehicles (Milestone 4 & Milestone 5)
 api_router.include_router(drivers_router, prefix="/drivers", tags=["drivers"])
 api_router.include_router(vehicles_router, prefix="/drivers", tags=["vehicles"])
+api_router.include_router(
+    driver_documents_router, prefix="/drivers", tags=["driver-documents"]
+)
 api_router.include_router(admin_router, prefix="/admin", tags=["admin"])
 
 # Rides (Milestone 6)

@@ -15,6 +15,7 @@ from app.modules.drivers.models import (
     DriverOnboardingStatus,
 )
 from app.modules.dispatch.models import DispatchStatus
+from app.modules.documents.schemas import KycDocumentRead
 from app.modules.rides.models import RideRequestStatus, RideType
 from app.modules.trips.models import TripStatus
 from app.modules.vehicles.models import VehicleType, VehicleVerificationStatus
@@ -321,6 +322,19 @@ class AdminAnalyticsSummaryResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# KYC Document Administration Schemas (Milestone 16.3)
+# ---------------------------------------------------------------------------
+class AdminKycDocumentListResponse(PaginatedResponse[KycDocumentRead]):
+    """Paginated Admin KYC document review queue."""
+
+
+class AdminKycDocumentDetail(KycDocumentRead):
+    """Detailed Admin KYC document metadata with complete version history."""
+
+    history: list[KycDocumentRead]
+
+
+# ---------------------------------------------------------------------------
 # Vehicle Administration Schemas
 # ---------------------------------------------------------------------------
 class AdminVehicleDriverSummary(BaseModel):
@@ -589,6 +603,19 @@ class AdminAnalyticsSummaryResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# KYC Document Administration Schemas (Milestone 16.3)
+# ---------------------------------------------------------------------------
+class AdminKycDocumentListResponse(PaginatedResponse[KycDocumentRead]):
+    """Paginated Admin KYC document review queue."""
+
+
+class AdminKycDocumentDetail(KycDocumentRead):
+    """Detailed Admin KYC document metadata with complete version history."""
+
+    history: list[KycDocumentRead]
+
+
+# ---------------------------------------------------------------------------
 # Audit Log Schemas
 # ---------------------------------------------------------------------------
 class AdminAuditLogRead(BaseModel):
@@ -817,3 +844,16 @@ class AdminAnalyticsSummaryResponse(BaseModel):
     refunds: AdminAnalyticsRefundsSummary
     payouts: AdminAnalyticsPayoutsSummary
     reconciliation: AdminAnalyticsReconciliationSummary
+
+
+# ---------------------------------------------------------------------------
+# KYC Document Administration Schemas (Milestone 16.3)
+# ---------------------------------------------------------------------------
+class AdminKycDocumentListResponse(PaginatedResponse[KycDocumentRead]):
+    """Paginated Admin KYC document review queue."""
+
+
+class AdminKycDocumentDetail(KycDocumentRead):
+    """Detailed Admin KYC document metadata with complete version history."""
+
+    history: list[KycDocumentRead]

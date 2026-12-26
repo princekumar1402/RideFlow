@@ -23,6 +23,7 @@ from sqlalchemy import (
     Index,
     SmallInteger,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -235,6 +236,11 @@ class Vehicle(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             text("upper(btrim(vin))"),
             unique=True,
             postgresql_where=text("vin IS NOT NULL AND is_active = true"),
+        ),
+        UniqueConstraint(
+            "id",
+            "driver_profile_id",
+            name="uq_vehicles_id_driver_profile",
         ),
     )
 

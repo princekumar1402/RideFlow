@@ -17,6 +17,7 @@ import app.modules.users.models  # noqa: F401
 import app.modules.auth.models  # noqa: F401
 import app.modules.drivers.models  # noqa: F401
 import app.modules.vehicles.models  # noqa: F401
+import app.modules.documents.models  # noqa: F401
 import app.modules.admin.models  # noqa: F401
 import app.modules.rides.models  # noqa: F401
 import app.modules.dispatch.models  # noqa: F401

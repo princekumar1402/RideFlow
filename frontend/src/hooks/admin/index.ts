@@ -6,3 +6,4 @@ export * from "@/hooks/admin/useAdminOperations";
 export * from "@/hooks/admin/useAdminPayouts";
 export * from "@/hooks/admin/useAdminReconciliation";
 export * from "@/hooks/admin/useAdminVehicles";
+export * from "@/hooks/admin/useAdminDocuments";

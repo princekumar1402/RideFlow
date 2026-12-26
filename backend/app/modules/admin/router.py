@@ -22,6 +22,7 @@ from datetime import datetime
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +34,8 @@ from app.modules.admin.schemas import (
     AdminDispatchListResponse,
     AdminDriverDetail,
     AdminDriverListResponse,
+    AdminKycDocumentDetail,
+    AdminKycDocumentListResponse,
     AdminOptionalReasonRequest,
     AdminPassengerDetail,
     AdminPassengerListResponse,
@@ -43,6 +46,8 @@ from app.modules.admin.schemas import (
     AdminVehicleListResponse,
 )
 from app.modules.dispatch.models import DispatchStatus
+from app.modules.documents.models import KycDocumentStatus, KycOwnerType
+from app.modules.documents.schemas import KycDocumentListResponse, KycDocumentRead
 from app.modules.rides.models import RideRequestStatus, RideType
 from app.modules.trips.models import TripStatus
 from app.modules.admin.service import (
@@ -589,6 +594,162 @@ async def list_admin_dispatches(
             created_to=created_to,
             limit=limit,
             offset=offset,
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+# ---------------------------------------------------------------------------
+# KYC Document Review & Audit (Milestone 16.3)
+# ---------------------------------------------------------------------------
+@router.get(
+    "/documents",
+    response_model=AdminKycDocumentListResponse,
+    summary="Paginated KYC document review queue",
+)
+async def list_admin_kyc_documents(
+    owner_type: KycOwnerType | None = Query(default=None),
+    status: KycDocumentStatus | None = Query(default=None),
+    category: str | None = Query(default=None, min_length=1, max_length=64),
+    driver_profile_id: uuid.UUID | None = Query(default=None),
+    vehicle_id: uuid.UUID | None = Query(default=None),
+    is_current: bool | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminKycDocumentListResponse:
+    try:
+        return await admin_service.list_kyc_documents(
+            current_admin,
+            owner_type=owner_type,
+            status=status,
+            category=category,
+            driver_profile_id=driver_profile_id,
+            vehicle_id=vehicle_id,
+            is_current=is_current,
+            limit=limit,
+            offset=offset,
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
+    "/drivers/{driver_id}/documents",
+    response_model=KycDocumentListResponse,
+    summary="List KYC documents for a driver",
+)
+async def list_admin_driver_kyc_documents(
+    driver_id: uuid.UUID,
+    include_history: bool = Query(default=False),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> KycDocumentListResponse:
+    try:
+        return await admin_service.list_driver_kyc_documents(
+            current_admin, driver_id, include_history=include_history
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
+    "/vehicles/{vehicle_id}/documents",
+    response_model=KycDocumentListResponse,
+    summary="List KYC documents for a vehicle",
+)
+async def list_admin_vehicle_kyc_documents(
+    vehicle_id: uuid.UUID,
+    include_history: bool = Query(default=False),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> KycDocumentListResponse:
+    try:
+        return await admin_service.list_vehicle_kyc_documents(
+            current_admin, vehicle_id, include_history=include_history
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
+    "/documents/{document_id}",
+    response_model=AdminKycDocumentDetail,
+    summary="Get KYC document metadata and version history",
+)
+async def get_admin_kyc_document_detail(
+    document_id: uuid.UUID,
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> AdminKycDocumentDetail:
+    try:
+        return await admin_service.get_kyc_document_detail(current_admin, document_id)
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.get(
+    "/documents/{document_id}/download",
+    summary="Authorized Admin streaming download of a KYC document",
+)
+async def download_admin_kyc_document(
+    document_id: uuid.UUID,
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> StreamingResponse:
+    try:
+        doc, stream = await admin_service.open_kyc_document_stream(
+            current_admin, document_id
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+    return StreamingResponse(
+        stream,
+        media_type=doc.content_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{doc.original_filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post(
+    "/documents/{document_id}/approve",
+    response_model=KycDocumentRead,
+    summary="Approve a pending KYC document",
+)
+async def approve_admin_kyc_document(
+    document_id: uuid.UUID,
+    payload: AdminOptionalReasonRequest = Body(
+        default_factory=AdminOptionalReasonRequest
+    ),
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> KycDocumentRead:
+    try:
+        return await admin_service.approve_kyc_document(
+            current_admin, document_id, payload
+        )
+    except AdminError as exc:
+        _raise_admin_http_error(exc)
+
+
+@router.post(
+    "/documents/{document_id}/reject",
+    response_model=KycDocumentRead,
+    summary="Reject a pending KYC document with mandatory reason",
+)
+async def reject_admin_kyc_document(
+    document_id: uuid.UUID,
+    payload: AdminReasonRequest,
+    current_admin: User = Depends(require_admin),
+    admin_service: AdminService = Depends(get_admin_service),
+) -> KycDocumentRead:
+    try:
+        return await admin_service.reject_kyc_document(
+            current_admin, document_id, payload
         )
     except AdminError as exc:
         _raise_admin_http_error(exc)
