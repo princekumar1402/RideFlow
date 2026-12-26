@@ -5,12 +5,12 @@ import {
   ArrowRight,
   Car,
   CheckCircle2,
-  Info,
   ShieldCheck,
   Wallet,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
+import { AdminEntityKycDocumentsCard } from "@/components/admin/AdminKycDocumentComponents";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -364,21 +364,8 @@ export function AdminDriverDetailPage() {
             </Card>
           ) : null}
 
-          {/* Explicit Unsupported Document Verification Notice */}
-          <div
-            role="note"
-            className="flex items-start gap-2.5 rounded border border-border bg-surface-subtle px-4 py-3 text-body-sm text-foreground"
-          >
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden={true} />
-            <div>
-              <p className="font-medium">
-                KYC Document File Previews Unsupported by Backend
-              </p>
-              <p className="text-secondary-text">
-                Driver verification is performed on profile and license metadata below. Uploaded document file storage and per-document verification endpoints are not available in FastAPI.
-              </p>
-            </div>
-          </div>
+          {/* Independent Per-Document KYC Review */}
+          <AdminEntityKycDocumentsCard ownerType="driver" entityId={driver.id} />
 
           <div className="grid gap-6 lg:grid-cols-12">
             <Card className="lg:col-span-7">

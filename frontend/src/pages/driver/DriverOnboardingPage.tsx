@@ -5,6 +5,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, ShieldCheck } from "luc
 import { useForm } from "react-hook-form";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
+import { DriverKycDocumentSection } from "@/components/driver/DriverKycDocumentSection";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -559,8 +560,24 @@ export function DriverOnboardingPage() {
             </CardContent>
           </Card>
 
-          {/* Right: Vehicle & Access Summary */}
+          {/* Right: KYC Document, Vehicle & Access Summary */}
           <div className="flex flex-col gap-gutter-md lg:col-span-5">
+            {profile ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle>KYC Documents</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <DriverKycDocumentSection
+                    ownerType="driver"
+                    category="driving_license"
+                    title="Driving Licence Document"
+                    description="Upload a clear scan or photo of your valid driving licence for independent KYC review."
+                  />
+                </CardContent>
+              </Card>
+            ) : null}
+
             <Card>
               <CardHeader>
                 <CardTitle>Primary Vehicle</CardTitle>

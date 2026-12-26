@@ -5,6 +5,7 @@ import { AlertCircle, AlertTriangle, Car, CheckCircle2, Plus } from "lucide-reac
 import { useForm } from "react-hook-form";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
+import { DriverKycDocumentSection } from "@/components/driver/DriverKycDocumentSection";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -533,6 +534,15 @@ export function VehicleManagementPage() {
                     Rejected: {vehicle.rejection_reason}
                   </p>
                 ) : null}
+
+                <DriverKycDocumentSection
+                  ownerType="vehicle"
+                  vehicleId={vehicle.id}
+                  category="registration_certificate"
+                  title="Registration Certificate (RC)"
+                  description="Upload the official vehicle registration certificate (JPEG, PNG, or PDF)."
+                  compact
+                />
 
                 {vehicle.is_active ? (
                   confirmDeactivateId === vehicle.id ? (

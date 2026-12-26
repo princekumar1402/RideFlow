@@ -22,6 +22,11 @@ from app.modules.dispatch.models import (
     RideDispatch,
     RideDispatchAttempt,
 )
+from app.modules.documents.models import (
+    KycDocument,
+    KycDocumentStatus,
+    KycOwnerType,
+)
 from app.modules.drivers.models import (
     DriverApprovalStatus,
     DriverAvailabilityStatus,
@@ -995,3 +1000,137 @@ class AdminRepository:
             "payouts": {k: int(v) for k, v in payout_row._mapping.items()},
             "reconciliation": {"open_discrepancies": open_discrepancies},
         }
+
+    # ------------------------------------------------------------------
+    # KYC Document Administration Queries & Locks (Milestone 16.3)
+    # ------------------------------------------------------------------
+    async def list_kyc_documents(
+        self,
+        *,
+        owner_type: KycOwnerType | None = None,
+        status: KycDocumentStatus | None = None,
+        category: str | None = None,
+        driver_profile_id: uuid.UUID | None = None,
+        vehicle_id: uuid.UUID | None = None,
+        is_current: bool | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[KycDocument], int]:
+        filters: list[Any] = []
+        if owner_type is not None:
+            filters.append(KycDocument.owner_type == owner_type)
+        if status is not None:
+            filters.append(KycDocument.status == status)
+        if category and category.strip():
+            filters.append(KycDocument.document_category == category.strip().lower())
+        if driver_profile_id is not None:
+            filters.append(KycDocument.driver_profile_id == driver_profile_id)
+        if vehicle_id is not None:
+            filters.append(KycDocument.vehicle_id == vehicle_id)
+        if is_current is not None:
+            filters.append(KycDocument.is_current.is_(is_current))
+
+        count_stmt = select(func.count(KycDocument.id)).select_from(KycDocument)
+        if filters:
+            count_stmt = count_stmt.where(*filters)
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+
+        stmt = select(KycDocument)
+        if filters:
+            stmt = stmt.where(*filters)
+        stmt = (
+            stmt.order_by(
+                KycDocument.created_at.desc(),
+                KycDocument.version.desc(),
+                KycDocument.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+        items = list((await self.session.execute(stmt)).scalars().all())
+        return items, total
+
+    async def get_driver_profile_by_id(
+        self, driver_profile_id: uuid.UUID
+    ) -> DriverProfile | None:
+        stmt = select(DriverProfile).where(DriverProfile.id == driver_profile_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_vehicle_by_id(self, vehicle_id: uuid.UUID) -> Vehicle | None:
+        stmt = select(Vehicle).where(Vehicle.id == vehicle_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def list_driver_kyc_documents(
+        self,
+        driver_profile_id: uuid.UUID,
+        *,
+        include_history: bool = False,
+    ) -> list[KycDocument]:
+        stmt = select(KycDocument).where(
+            KycDocument.owner_type == KycOwnerType.DRIVER,
+            KycDocument.driver_profile_id == driver_profile_id,
+        )
+        if not include_history:
+            stmt = stmt.where(KycDocument.is_current.is_(True))
+        stmt = stmt.order_by(
+            KycDocument.document_category.asc(),
+            KycDocument.version.desc(),
+            KycDocument.created_at.desc(),
+            KycDocument.id.desc(),
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def list_vehicle_kyc_documents(
+        self,
+        vehicle_id: uuid.UUID,
+        *,
+        include_history: bool = False,
+    ) -> list[KycDocument]:
+        stmt = select(KycDocument).where(
+            KycDocument.owner_type == KycOwnerType.VEHICLE,
+            KycDocument.vehicle_id == vehicle_id,
+        )
+        if not include_history:
+            stmt = stmt.where(KycDocument.is_current.is_(True))
+        stmt = stmt.order_by(
+            KycDocument.document_category.asc(),
+            KycDocument.version.desc(),
+            KycDocument.created_at.desc(),
+            KycDocument.id.desc(),
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def get_kyc_document_by_id(
+        self, document_id: uuid.UUID
+    ) -> KycDocument | None:
+        stmt = select(KycDocument).where(KycDocument.id == document_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_kyc_document_by_id_for_update(
+        self, document_id: uuid.UUID
+    ) -> KycDocument | None:
+        stmt = (
+            select(KycDocument)
+            .where(KycDocument.id == document_id)
+            .with_for_update()
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def list_kyc_document_history(
+        self, doc: KycDocument
+    ) -> list[KycDocument]:
+        stmt = select(KycDocument).where(
+            KycDocument.owner_type == doc.owner_type,
+            KycDocument.driver_profile_id == doc.driver_profile_id,
+            KycDocument.document_category == doc.document_category,
+        )
+        if doc.vehicle_id is None:
+            stmt = stmt.where(KycDocument.vehicle_id.is_(None))
+        else:
+            stmt = stmt.where(KycDocument.vehicle_id == doc.vehicle_id)
+        stmt = stmt.order_by(
+            KycDocument.version.desc(),
+            KycDocument.created_at.desc(),
+            KycDocument.id.desc(),
+        )
+        return list((await self.session.execute(stmt)).scalars().all())

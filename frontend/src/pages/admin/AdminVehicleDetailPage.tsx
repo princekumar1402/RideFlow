@@ -3,12 +3,12 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
-  Info,
   ShieldCheck,
   User,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
+import { AdminEntityKycDocumentsCard } from "@/components/admin/AdminKycDocumentComponents";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -349,21 +349,7 @@ export function AdminVehicleDetailPage() {
             </Card>
           ) : null}
 
-          <div
-            role="note"
-            className="flex items-start gap-2.5 rounded border border-border bg-surface-subtle px-4 py-3 text-body-sm text-foreground"
-          >
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden={true} />
-            <div>
-              <p className="font-medium">
-                Vehicle-Level Verification (Document Uploads Unsupported)
-              </p>
-              <p className="text-secondary-text">
-                Administrative approval updates vehicle verification status and writes an{" "}
-                <code className="font-mono">AdminAuditLog</code> record. Individual RC, insurance, and permit file uploads are not stored or verified separately by the backend.
-              </p>
-            </div>
-          </div>
+          <AdminEntityKycDocumentsCard ownerType="vehicle" entityId={vehicle.id} />
 
           <div className="grid gap-6 lg:grid-cols-12">
             <Card className="lg:col-span-6">

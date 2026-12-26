@@ -349,6 +349,9 @@ describe("M13.2B Admin Driver & Vehicle Management", () => {
       if (url.endsWith("/admin/drivers/drv-1") && method === "GET") {
         return makeResponse(config, 200, currentDriver);
       }
+      if (url.endsWith("/admin/drivers/drv-1/documents") && method === "GET") {
+        return makeResponse(config, 200, { items: [], total: 0 });
+      }
       if (url.endsWith("/admin/drivers/drv-1/approve") && method === "POST") {
         currentDriver = makeDriverDetail({
           approval_status: "approved",
@@ -364,7 +367,7 @@ describe("M13.2B Admin Driver & Vehicle Management", () => {
     expect(await screen.findByText("Arjun Nair")).toBeInTheDocument();
     expect(screen.getByText("KA01-2020-0012345")).toBeInTheDocument();
     expect(
-      screen.getByText(/KYC Document File Previews Unsupported by Backend/i),
+      screen.getByText(/KYC Documents \(Independent Review\)/i),
     ).toBeInTheDocument();
 
     // Reject validation (< 5 chars)
@@ -443,6 +446,9 @@ describe("M13.2B Admin Driver & Vehicle Management", () => {
       if (url.endsWith("/admin/vehicles/veh-1") && method === "GET") {
         return makeResponse(config, 200, currentVehicle);
       }
+      if (url.endsWith("/admin/vehicles/veh-1/documents") && method === "GET") {
+        return makeResponse(config, 200, { items: [], total: 0 });
+      }
       if (url.endsWith("/admin/vehicles/veh-1/verify") && method === "POST") {
         currentVehicle = makeVehicleDetail({
           verification_status: "verified",
@@ -467,7 +473,7 @@ describe("M13.2B Admin Driver & Vehicle Management", () => {
     renderAdminRoute("/admin/vehicles/veh-1");
     expect(await screen.findByText("Maruti Ertiga (2024)")).toBeInTheDocument();
     expect(
-      screen.getByText(/Vehicle-Level Verification \(Document Uploads Unsupported\)/i),
+      screen.getByText(/KYC Documents \(Independent Review\)/i),
     ).toBeInTheDocument();
 
     // Reject validation

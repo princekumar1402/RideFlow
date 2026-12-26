@@ -54,3 +54,12 @@ export {
   usePatchDriverVehicleMutation,
   useSetPrimaryDriverVehicleMutation,
 } from "@/hooks/driver/useDriverVehicles";
+export {
+  driverDocumentQueryKeys,
+  useDriverDocumentsQuery,
+  useReplaceDriverDocumentMutation,
+  useReplaceVehicleDocumentMutation,
+  useUploadDriverDocumentMutation,
+  useUploadVehicleDocumentMutation,
+  useVehicleDocumentsQuery,
+} from "@/hooks/driver/useDriverDocuments";

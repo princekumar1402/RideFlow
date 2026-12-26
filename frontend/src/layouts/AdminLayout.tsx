@@ -48,6 +48,9 @@ function getAdminBreadcrumbLabel(pathname: string): string {
   if (pathname.startsWith("/admin/vehicles")) {
     return "Vehicle Management";
   }
+  if (pathname.startsWith("/admin/documents")) {
+    return "KYC Documents";
+  }
   if (pathname.startsWith("/admin/dispatch")) {
     return "Dispatch Monitoring";
   }
@@ -128,6 +131,7 @@ export function AdminLayout() {
     { label: "Dashboard", to: "/admin", icon: LayoutDashboard },
     { label: "Drivers", to: "/admin/drivers", icon: Users },
     { label: "Vehicles", to: "/admin/vehicles", icon: Car },
+    { label: "KYC Documents", to: "/admin/documents", icon: FileCheck2 },
     { label: "Dispatch", to: "/admin/dispatch", icon: Navigation },
     { label: "Rides & Trips", to: "/admin/rides", icon: Route },
     { label: "Payments", to: "/admin/payments", icon: Wallet },

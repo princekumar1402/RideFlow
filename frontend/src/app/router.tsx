@@ -86,6 +86,11 @@ const AdminVehicleDetailPage = lazy(() =>
     default: m.AdminVehicleDetailPage,
   })),
 );
+const AdminKycDocumentsPage = lazy(() =>
+  import("@/pages/admin/AdminKycDocumentsPage").then((m) => ({
+    default: m.AdminKycDocumentsPage,
+  })),
+);
 const AdminDispatchPage = lazy(() =>
   import("@/pages/admin/AdminDispatchPage").then((m) => ({
     default: m.AdminDispatchPage,
@@ -313,6 +318,10 @@ export const appRoutes: RouteObject[] = [
           {
             path: "vehicles/:vehicleId",
             element: withAdminSuspense(AdminVehicleDetailPage),
+          },
+          {
+            path: "documents",
+            element: withAdminSuspense(AdminKycDocumentsPage),
           },
           {
             path: "dispatch",

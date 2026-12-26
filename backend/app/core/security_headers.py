@@ -31,6 +31,7 @@ _SENSITIVE_CACHE_SEGMENTS = frozenset(
         "ledger",
         "reconciliation",
         "cancellation-charge",
+        "documents",
     }
 )
 
