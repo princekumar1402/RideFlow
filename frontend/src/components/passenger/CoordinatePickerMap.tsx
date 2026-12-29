@@ -1,5 +1,13 @@
-import { useState } from "react";
-import { MapPin } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { MapPin, RotateCcw } from "lucide-react";
+import {
+  DriverMarker,
+  LocationPinMarker,
+  MapView,
+  RouteLineLayer,
+  type LatLngPoint,
+} from "@/components/maps";
+import { isValidLatLng, mapConfig } from "@/lib/mapConfig";
 import { cn } from "@/lib/utils";
 
 interface CoordinatePickerMapProps {
@@ -9,24 +17,12 @@ interface CoordinatePickerMapProps {
   dropoffLng: number;
   driverLat?: number | null;
   driverLng?: number | null;
+  driverHeadingDeg?: number | null;
+  driverFreshness?: "live" | "stale" | "unavailable";
   onSelectPickup?: (lat: number, lng: number) => void;
   onSelectDropoff?: (lat: number, lng: number) => void;
   interactive?: boolean;
   caption?: string;
-}
-
-const CENTER_LAT = 12.9716;
-const CENTER_LNG = 77.5946;
-const LAT_SPAN = 0.28;
-const LNG_SPAN = 0.34;
-
-function projectToPercent(lat: number, lng: number): { x: number; y: number } {
-  const rawX = ((lng - (CENTER_LNG - LNG_SPAN / 2)) / LNG_SPAN) * 100;
-  const rawY = (((CENTER_LAT + LAT_SPAN / 2) - lat) / LAT_SPAN) * 100;
-  return {
-    x: Math.max(6, Math.min(94, rawX)),
-    y: Math.max(8, Math.min(92, rawY)),
-  };
 }
 
 export function CoordinatePickerMap({
@@ -36,71 +32,97 @@ export function CoordinatePickerMap({
   dropoffLng,
   driverLat = null,
   driverLng = null,
+  driverHeadingDeg = null,
+  driverFreshness = "live",
   onSelectPickup,
   onSelectDropoff,
   interactive = true,
   caption,
 }: CoordinatePickerMapProps) {
   const [target, setTarget] = useState<"pickup" | "dropoff">("dropoff");
+  const [recenterKey, setRecenterKey] = useState(0);
 
-  const hasValidPickup =
-    Number.isFinite(pickupLat) &&
-    Number.isFinite(pickupLng) &&
-    pickupLat >= -90 &&
-    pickupLat <= 90 &&
-    pickupLng >= -180 &&
-    pickupLng <= 180;
-  const hasValidDropoff =
-    Number.isFinite(dropoffLat) &&
-    Number.isFinite(dropoffLng) &&
-    dropoffLat >= -90 &&
-    dropoffLat <= 90 &&
-    dropoffLng >= -180 &&
-    dropoffLng <= 180;
+  const hasValidPickup = isValidLatLng(pickupLat, pickupLng);
+  const hasValidDropoff = isValidLatLng(dropoffLat, dropoffLng);
   const hasValidDriver =
     driverLat !== null &&
     driverLng !== null &&
-    Number.isFinite(driverLat) &&
-    Number.isFinite(driverLng) &&
-    driverLat >= -90 &&
-    driverLat <= 90 &&
-    driverLng >= -180 &&
-    driverLng <= 180;
+    isValidLatLng(driverLat, driverLng);
 
-  const pPos = hasValidPickup
-    ? projectToPercent(pickupLat, pickupLng)
-    : { x: 30, y: 55 };
-  const dPos = hasValidDropoff
-    ? projectToPercent(dropoffLat, dropoffLng)
-    : { x: 70, y: 38 };
-  const drvPos = hasValidDriver
-    ? projectToPercent(driverLat, driverLng)
-    : null;
+  const pickupPoint = useMemo<LatLngPoint | null>(
+    () => (hasValidPickup ? { lat: pickupLat, lng: pickupLng } : null),
+    [hasValidPickup, pickupLat, pickupLng]
+  );
 
-  const handleMapClick = (event: React.MouseEvent<SVGSVGElement>) => {
-    if (!interactive) {
-      return;
+  const dropoffPoint = useMemo<LatLngPoint | null>(
+    () => (hasValidDropoff ? { lat: dropoffLat, lng: dropoffLng } : null),
+    [hasValidDropoff, dropoffLat, dropoffLng]
+  );
+
+  const driverFallback = useMemo(
+    () =>
+      hasValidDriver && driverLat !== null && driverLng !== null
+        ? {
+            lat: driverLat,
+            lng: driverLng,
+            headingDeg: driverHeadingDeg,
+            freshnessStatus: driverFreshness,
+          }
+        : null,
+    [hasValidDriver, driverLat, driverLng, driverHeadingDeg, driverFreshness]
+  );
+
+  // Exclude live driver ticks from auto-fit bounds so updates never fight user pan.
+  const boundsPoints = useMemo<readonly LatLngPoint[]>(() => {
+    const pts: LatLngPoint[] = [];
+    if (pickupPoint) {
+      pts.push(pickupPoint);
     }
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
+    if (dropoffPoint) {
+      pts.push(dropoffPoint);
     }
-    const xRatio = (event.clientX - rect.left) / rect.width;
-    const yRatio = (event.clientY - rect.top) / rect.height;
+    return pts;
+  }, [pickupPoint, dropoffPoint]);
 
-    const lng = Number(
-      (CENTER_LNG - LNG_SPAN / 2 + xRatio * LNG_SPAN).toFixed(6)
-    );
-    const lat = Number(
-      (CENTER_LAT + LAT_SPAN / 2 - yRatio * LAT_SPAN).toFixed(6)
-    );
+  const initialCenter = useMemo<LatLngPoint>(
+    () => ({
+      lat: mapConfig.defaultCenter.lat,
+      lng: mapConfig.defaultCenter.lng,
+    }),
+    []
+  );
 
-    if (target === "pickup") {
-      onSelectPickup?.(lat, lng);
-    } else {
-      onSelectDropoff?.(lat, lng);
-    }
-  };
+  const handleMapClick = useCallback(
+    (lat: number, lng: number) => {
+      if (!interactive) {
+        return;
+      }
+      if (target === "pickup") {
+        onSelectPickup?.(lat, lng);
+      } else {
+        onSelectDropoff?.(lat, lng);
+      }
+    },
+    [interactive, target, onSelectPickup, onSelectDropoff]
+  );
+
+  const handlePickupDragEnd = useCallback(
+    (lat: number, lng: number) => {
+      if (interactive) {
+        onSelectPickup?.(lat, lng);
+      }
+    },
+    [interactive, onSelectPickup]
+  );
+
+  const handleDropoffDragEnd = useCallback(
+    (lat: number, lng: number) => {
+      if (interactive) {
+        onSelectDropoff?.(lat, lng);
+      }
+    },
+    [interactive, onSelectDropoff]
+  );
 
   return (
     <div className="flex flex-col overflow-hidden rounded-md border border-border bg-surface shadow-card">
@@ -112,146 +134,147 @@ export function CoordinatePickerMap({
           </span>
         </div>
 
-        {interactive ? (
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
+          {boundsPoints.length > 0 ? (
             <button
               type="button"
-              onClick={() => setTarget("pickup")}
-              aria-pressed={target === "pickup"}
-              className={cn(
-                "rounded px-2.5 py-1 text-label-sm transition-colors duration-state",
-                target === "pickup"
-                  ? "bg-success-container text-success-on-container"
-                  : "border border-border bg-surface text-secondary-text hover:bg-surface-subtle"
-              )}
+              onClick={() => setRecenterKey((k) => k + 1)}
+              aria-label="Recenter map on route"
+              title="Recenter map on route"
+              className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-label-sm text-secondary-text transition-colors duration-state hover:bg-surface-subtle hover:text-foreground"
             >
-              Pick Pickup
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Recenter</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setTarget("dropoff")}
-              aria-pressed={target === "dropoff"}
-              className={cn(
-                "rounded px-2.5 py-1 text-label-sm transition-colors duration-state",
-                target === "dropoff"
-                  ? "bg-primary-container text-primary-on-container"
-                  : "border border-border bg-surface text-secondary-text hover:bg-surface-subtle"
-              )}
-            >
-              Pick Destination
-            </button>
-          </div>
-        ) : null}
+          ) : null}
+
+          {interactive ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setTarget("pickup")}
+                aria-pressed={target === "pickup"}
+                className={cn(
+                  "rounded px-2.5 py-1 text-label-sm transition-colors duration-state",
+                  target === "pickup"
+                    ? "bg-success-container text-success-on-container"
+                    : "border border-border bg-surface text-secondary-text hover:bg-surface-subtle"
+                )}
+              >
+                Pick Pickup
+              </button>
+              <button
+                type="button"
+                onClick={() => setTarget("dropoff")}
+                aria-pressed={target === "dropoff"}
+                className={cn(
+                  "rounded px-2.5 py-1 text-label-sm transition-colors duration-state",
+                  target === "dropoff"
+                    ? "bg-primary-container text-primary-on-container"
+                    : "border border-border bg-surface text-secondary-text hover:bg-surface-subtle"
+                )}
+              >
+                Pick Destination
+              </button>
+            </>
+          ) : null}
+        </div>
       </div>
 
-      <div className="relative bg-surface-subtle">
-        <svg
-          viewBox="0 0 100 64"
-          role="img"
-          aria-label="Interactive coordinate picker map"
-          onClick={handleMapClick}
-          className={cn(
-            "block h-[260px] w-full sm:h-[320px] lg:h-[400px]",
-            interactive ? "cursor-crosshair" : "cursor-default"
-          )}
-        >
-          <defs>
-            <pattern
-              id="rf-map-grid"
-              width="10"
-              height="10"
-              patternUnits="userSpaceOnUse"
-            >
-              <path
-                d="M 10 0 L 0 0 0 10"
-                fill="none"
-                stroke="#E2E8F0"
-                strokeWidth="0.35"
+      <MapView
+        initialCenter={initialCenter}
+        interactive={interactive}
+        onMapClick={handleMapClick}
+        boundsPoints={boundsPoints}
+        recenterKey={recenterKey}
+        fallbackPickup={pickupPoint}
+        fallbackDropoff={dropoffPoint}
+        fallbackDriver={driverFallback}
+        ariaLabel="Interactive coordinate picker map"
+      >
+        <RouteLineLayer
+          id="pickup-dropoff-preview"
+          origin={pickupPoint}
+          destination={dropoffPoint}
+          color="#2563EB"
+          width={3}
+          dashed
+        />
+        {pickupPoint ? (
+          <LocationPinMarker
+            kind="pickup"
+            latitude={pickupPoint.lat}
+            longitude={pickupPoint.lng}
+            draggable={interactive}
+            onDragEnd={handlePickupDragEnd}
+          />
+        ) : null}
+        {dropoffPoint ? (
+          <LocationPinMarker
+            kind="dropoff"
+            latitude={dropoffPoint.lat}
+            longitude={dropoffPoint.lng}
+            draggable={interactive}
+            onDragEnd={handleDropoffDragEnd}
+          />
+        ) : null}
+        {hasValidDriver ? (
+          <DriverMarker
+            latitude={driverLat}
+            longitude={driverLng}
+            headingDeg={driverHeadingDeg}
+            freshnessStatus={driverFreshness}
+          />
+        ) : null}
+      </MapView>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-gutter-md py-2 text-body-sm text-secondary-text">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-full bg-success" />
+            <span>
+              Pickup:{" "}
+              <span className="font-mono text-mono-sm text-foreground">
+                {hasValidPickup
+                  ? `${pickupLat.toFixed(4)}, ${pickupLng.toFixed(4)}`
+                  : "—"}
+              </span>
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-full bg-primary" />
+            <span>
+              Drop-off:{" "}
+              <span className="font-mono text-mono-sm text-foreground">
+                {hasValidDropoff
+                  ? `${dropoffLat.toFixed(4)}, ${dropoffLng.toFixed(4)}`
+                  : "—"}
+              </span>
+            </span>
+          </span>
+          {hasValidDriver && driverLat !== null && driverLng !== null ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={cn(
+                  "inline-block h-2.5 w-2.5 rounded-full",
+                  driverFreshness === "stale" ? "bg-secondary-text" : "bg-warning"
+                )}
               />
-            </pattern>
-          </defs>
-          <rect width="100" height="64" fill="#F8FAFC" />
-          <rect width="100" height="64" fill="url(#rf-map-grid)" />
-
-          {hasValidPickup && hasValidDropoff ? (
-            <line
-              x1={pPos.x}
-              y1={(pPos.y / 100) * 64}
-              x2={dPos.x}
-              y2={(dPos.y / 100) * 64}
-              stroke="#2563EB"
-              strokeWidth="0.9"
-              strokeDasharray="2 1.4"
-            />
-          ) : null}
-
-          {hasValidPickup ? (
-            <g transform={`translate(${pPos.x}, ${(pPos.y / 100) * 64})`}>
-              <circle r="2.6" fill="#16A34A" opacity="0.22" />
-              <circle r="1.4" fill="#16A34A" stroke="#FFFFFF" strokeWidth="0.5" />
-            </g>
-          ) : null}
-
-          {hasValidDropoff ? (
-            <g transform={`translate(${dPos.x}, ${(dPos.y / 100) * 64})`}>
-              <circle r="2.6" fill="#2563EB" opacity="0.22" />
-              <circle r="1.4" fill="#2563EB" stroke="#FFFFFF" strokeWidth="0.5" />
-            </g>
-          ) : null}
-
-          {drvPos ? (
-            <g
-              aria-label="Driver location marker"
-              transform={`translate(${drvPos.x}, ${(drvPos.y / 100) * 64})`}
-            >
-              <circle r="3.1" fill="#D97706" opacity="0.24" />
-              <circle r="1.6" fill="#D97706" stroke="#FFFFFF" strokeWidth="0.5" />
-            </g>
-          ) : null}
-        </svg>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-gutter-md py-2 text-body-sm text-secondary-text">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 rounded-full bg-success" />
               <span>
-                Pickup:{" "}
+                Driver:{" "}
                 <span className="font-mono text-mono-sm text-foreground">
-                  {hasValidPickup
-                    ? `${pickupLat.toFixed(4)}, ${pickupLng.toFixed(4)}`
-                    : "—"}
+                  {driverLat.toFixed(4)}, {driverLng.toFixed(4)}
                 </span>
+                {driverFreshness === "stale" ? " (stale)" : ""}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 rounded-full bg-primary" />
-              <span>
-                Drop-off:{" "}
-                <span className="font-mono text-mono-sm text-foreground">
-                  {hasValidDropoff
-                    ? `${dropoffLat.toFixed(4)}, ${dropoffLng.toFixed(4)}`
-                    : "—"}
-                </span>
-              </span>
-            </span>
-            {hasValidDriver ? (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="inline-block h-2.5 w-2.5 rounded-full bg-warning" />
-                <span>
-                  Driver:{" "}
-                  <span className="font-mono text-mono-sm text-foreground">
-                    {driverLat.toFixed(4)}, {driverLng.toFixed(4)}
-                  </span>
-                </span>
-              </span>
-            ) : null}
-          </div>
-          {interactive ? (
-            <span>Click map to set {target} coordinates</span>
-          ) : (
-            <span>Coordinate preview (non-tile schematic)</span>
-          )}
+          ) : null}
         </div>
+        {interactive ? (
+          <span>Click map or drag pin to set {target}</span>
+        ) : (
+          <span>Direct route preview (Haversine estimate)</span>
+        )}
       </div>
     </div>
   );

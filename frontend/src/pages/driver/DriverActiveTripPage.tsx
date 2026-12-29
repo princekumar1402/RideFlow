@@ -11,6 +11,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
+import { CoordinatePickerMap } from "@/components/passenger/CoordinatePickerMap";
 import { StatusBadge } from "@/components/passenger/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ import {
   useStartDriverTripMutation,
 } from "@/hooks/driver";
 import { formatInrFromPaise } from "@/lib/currency";
+import { isValidLatLng } from "@/lib/mapConfig";
 import { extractApiErrorMessage } from "@/lib/validation";
 
 function formatTimestamp(iso?: string | null): string {
@@ -530,7 +532,83 @@ export function DriverActiveTripPage() {
                 WS: {locationWs.connectionStatus}
               </Badge>
             </CardHeader>
-            <CardContent className="flex flex-col gap-2 text-body-sm">
+            <CardContent className="flex flex-col gap-3 text-body-sm">
+              {(() => {
+                const pickupValid =
+                  trip.pickup_latitude != null &&
+                  trip.pickup_longitude != null &&
+                  isValidLatLng(trip.pickup_latitude, trip.pickup_longitude);
+                const dropoffValid =
+                  trip.dropoff_latitude != null &&
+                  trip.dropoff_longitude != null &&
+                  isValidLatLng(trip.dropoff_latitude, trip.dropoff_longitude);
+
+                const localGpsValid =
+                  geolocation.reading !== null &&
+                  isValidLatLng(
+                    geolocation.reading.latitude,
+                    geolocation.reading.longitude,
+                  );
+                const serverGpsValid =
+                  serverLocation != null &&
+                  serverLocation.latitude !== null &&
+                  serverLocation.longitude !== null &&
+                  isValidLatLng(
+                    serverLocation.latitude,
+                    serverLocation.longitude,
+                  );
+
+                const driverMapLat = localGpsValid
+                  ? geolocation.reading!.latitude
+                  : serverGpsValid
+                    ? serverLocation!.latitude
+                    : null;
+                const driverMapLng = localGpsValid
+                  ? geolocation.reading!.longitude
+                  : serverGpsValid
+                    ? serverLocation!.longitude
+                    : null;
+                const driverMapHeading = localGpsValid
+                  ? geolocation.reading!.heading_deg
+                  : serverGpsValid
+                    ? serverLocation!.heading_deg
+                    : null;
+                const driverMapFreshness = localGpsValid
+                  ? ("live" as const)
+                  : serverGpsValid
+                    ? serverLocation!.freshness_status
+                    : ("unavailable" as const);
+
+                const hasAnyPoint =
+                  pickupValid || dropoffValid || driverMapLat !== null;
+
+                if (!hasAnyPoint) {
+                  return (
+                    <p className="rounded border border-border bg-surface-subtle/50 p-3 text-secondary-text">
+                      Route coordinates are unavailable for this trip.
+                    </p>
+                  );
+                }
+
+                return (
+                  <CoordinatePickerMap
+                    pickupLat={pickupValid ? trip.pickup_latitude! : Number.NaN}
+                    pickupLng={pickupValid ? trip.pickup_longitude! : Number.NaN}
+                    dropoffLat={
+                      dropoffValid ? trip.dropoff_latitude! : Number.NaN
+                    }
+                    dropoffLng={
+                      dropoffValid ? trip.dropoff_longitude! : Number.NaN
+                    }
+                    driverLat={driverMapLat}
+                    driverLng={driverMapLng}
+                    driverHeadingDeg={driverMapHeading}
+                    driverFreshness={driverMapFreshness}
+                    interactive={false}
+                    caption="Trip Route & Live GPS"
+                  />
+                );
+              })()}
               {isTripActive ? (
                 <>
                   <p className="text-secondary-text">
