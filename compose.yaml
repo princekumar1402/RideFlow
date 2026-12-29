@@ -235,6 +235,71 @@ services:
     networks:
       - rideflow_net
 
+  # ---------------------------------------------------------------------------
+  # Local Staging Profile (Milestone 17.2 — opt-in via `--profile staging`)
+  # Bound strictly to 127.0.0.1 and isolated from dev/test DBs & Redis DB 0.
+  # ---------------------------------------------------------------------------
+  staging_api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_staging_api
+    profiles: ["staging"]
+    restart: unless-stopped
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    ports:
+      - "127.0.0.1:8002:8002"
+    environment:
+      APP_ENV: staging
+      DEBUG: "false"
+      SECRET_KEY: ${STAGING_SECRET_KEY:-replace-with-a-unique-64-char-random-staging-secret-key}
+      ALLOWED_HOSTS: ${STAGING_ALLOWED_HOSTS:-localhost,127.0.0.1,staging_api}
+      ALLOWED_ORIGINS: ${STAGING_ALLOWED_ORIGINS:-http://127.0.0.1:4173,http://localhost:4173}
+      CORS_ALLOW_CREDENTIALS: "false"
+      DATABASE_URL: postgresql+asyncpg://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      DATABASE_URL_SYNC: postgresql://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      REDIS_URL: redis://:@redis:6379/1
+      PAYMENT_PROVIDER: razorpay
+      PAYMENT_FAKE_GATEWAY_ENABLED: "false"
+      RAZORPAY_BASE_URL: https://api.razorpay.com/v1
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-rzp_test_placeholder}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-replace_with_razorpay_test_key_secret}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-replace_with_razorpay_test_webhook_secret}
+      PAYOUT_PROVIDER: disabled
+      PAYOUT_FAKE_GATEWAY_ENABLED: "false"
+      NOTIFICATION_EMAIL_PROVIDER: disabled
+      NOTIFICATION_FAKE_EMAIL_ENABLED: "false"
+      NOTIFICATION_EMAIL_DELIVERY_ENABLED: "false"
+      NOTIFICATION_EMAIL_ALLOW_REAL_SENDING: "false"
+      KYC_STORAGE_PROVIDER: local
+      KYC_LOCAL_STORAGE_DIR: /var/lib/rideflow/private_kyc_storage
+    volumes:
+      - staging_kyc_storage:/var/lib/rideflow/private_kyc_storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - rideflow_net
+
+  staging_frontend:
+    image: node:22-alpine
+    container_name: rideflow_staging_frontend
+    profiles: ["staging"]
+    working_dir: /app
+    command: ["sh", "-c", "npm ci && npm run build && npm run preview -- --host 0.0.0.0 --port 4173"]
+    ports:
+      - "127.0.0.1:4173:4173"
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://127.0.0.1:8002/api/v1}
+    volumes:
+      - ./frontend:/app
+    depends_on:
+      - staging_api
+    networks:
+      - rideflow_net
+
 # =============================================================================
 # Named volumes — data persists across `docker compose down` restarts.
 # To fully reset: `docker compose down -v`  ⚠ deletes ALL data.
@@ -244,6 +309,8 @@ volumes:
     name: rideflow_postgres_data
   redis_data:
     name: rideflow_redis_data
+  staging_kyc_storage:
+    name: rideflow_staging_kyc_storage
 
 # =============================================================================
 # Internal bridge network — services talk to each other by service name.

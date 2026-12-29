@@ -13,8 +13,11 @@ license = { text = "MIT" }
 [tool.pytest.ini_options]
 # Root for test discovery
 testpaths = ["tests"]
-# Show short traceback, verbose output
-addopts = "-v --tb=short"
+# Show short traceback, verbose output; exclude opt-in live Razorpay tests by default
+addopts = "-v --tb=short -m 'not razorpay_live'"
+markers = [
+    "razorpay_live: opt-in live Razorpay Test Mode tests (excluded from ordinary pytest)",
+]
 # Explicitly set fixture loop scope for pytest-asyncio
 asyncio_default_fixture_loop_scope = "function"
 # Treat warnings as errors to keep test suite clean
