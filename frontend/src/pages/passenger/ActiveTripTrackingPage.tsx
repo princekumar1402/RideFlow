@@ -270,16 +270,49 @@ export function ActiveTripTrackingPage({
       <div className="grid grid-cols-1 gap-gutter-lg lg:grid-cols-12">
         {/* Map Column */}
         <div className="lg:col-span-8">
-          <CoordinatePickerMap
-            pickupLat={ride?.pickup_latitude ?? 12.9784}
-            pickupLng={ride?.pickup_longitude ?? 77.6408}
-            dropoffLat={ride?.dropoff_latitude ?? 12.9756}
-            dropoffLng={ride?.dropoff_longitude ?? 77.6066}
-            driverLat={effectiveLocation?.latitude ?? null}
-            driverLng={effectiveLocation?.longitude ?? null}
-            interactive={false}
-            caption="Live Trip Coordinate Preview"
-          />
+          {(() => {
+            const pickupLat =
+              ride?.pickup_latitude ?? trip.pickup_latitude ?? null;
+            const pickupLng =
+              ride?.pickup_longitude ?? trip.pickup_longitude ?? null;
+            const dropoffLat =
+              ride?.dropoff_latitude ?? trip.dropoff_latitude ?? null;
+            const dropoffLng =
+              ride?.dropoff_longitude ?? trip.dropoff_longitude ?? null;
+            const hasDriverCoords =
+              effectiveLocation?.latitude != null &&
+              effectiveLocation?.longitude != null;
+            const hasPickupCoords = pickupLat !== null && pickupLng !== null;
+            const hasDropoffCoords = dropoffLat !== null && dropoffLng !== null;
+
+            if (!hasPickupCoords && !hasDropoffCoords && !hasDriverCoords) {
+              return (
+                <div
+                  role="status"
+                  className="flex h-[260px] w-full items-center justify-center rounded-md border border-border bg-surface-subtle p-6 text-center text-body-sm text-secondary-text sm:h-[320px] lg:h-[400px]"
+                >
+                  Waiting for trip route coordinates...
+                </div>
+              );
+            }
+
+            return (
+              <CoordinatePickerMap
+                pickupLat={hasPickupCoords ? pickupLat : Number.NaN}
+                pickupLng={hasPickupCoords ? pickupLng : Number.NaN}
+                dropoffLat={hasDropoffCoords ? dropoffLat : Number.NaN}
+                dropoffLng={hasDropoffCoords ? dropoffLng : Number.NaN}
+                driverLat={effectiveLocation?.latitude ?? null}
+                driverLng={effectiveLocation?.longitude ?? null}
+                driverHeadingDeg={effectiveLocation?.heading_deg ?? null}
+                driverFreshness={
+                  effectiveLocation?.freshness_status ?? "unavailable"
+                }
+                interactive={false}
+                caption="Live Trip Map"
+              />
+            );
+          })()}
         </div>
 
         {/* Info & Controls Column */}
