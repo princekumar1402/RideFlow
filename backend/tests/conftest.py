@@ -46,7 +46,10 @@ settings.APP_ENV = "testing"
 settings.DATABASE_URL = _test_db_url
 settings.DATABASE_URL_SYNC = _test_db_sync_url
 
+from app.database.registry import register_all_models  # noqa: E402
 from app.database.session import async_engine  # noqa: E402
+
+register_all_models()
 
 if urlparse(settings.DATABASE_URL).path.lstrip("/") != "rideflow_test":
     raise RuntimeError("settings.DATABASE_URL is not isolated to 'rideflow_test'.")

@@ -49,6 +49,8 @@ coverage.xml
 *.coveragerc
 nosetests.xml
 test-results/
+playwright-report/
+blob-report/
 .tox/
 
 # ---------------------------
@@ -71,6 +73,8 @@ pyrightconfig.json
 .env
 .env.*
 !.env.example
+!.env.staging.example
+!frontend/.env.e2e.example
 *.pem
 *.key
 *.crt

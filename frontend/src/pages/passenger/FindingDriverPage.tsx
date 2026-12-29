@@ -50,7 +50,11 @@ export function FindingDriverPage({
   const dispatch = dispatchQuery.data;
   const isMatched =
     dispatch?.status === "matched" || dispatch?.status === "completed";
-  const tripByRideQuery = useTripByRideQuery(rideId, Boolean(isMatched));
+  const tripByRideQuery = useTripByRideQuery(
+    rideId,
+    Boolean(isMatched),
+    pollIntervalMs,
+  );
   const matchedTrip = tripByRideQuery.data;
 
   // Automatically initiate dispatch once when entering for a fresh `requested` ride with no dispatch yet (404 -> null).

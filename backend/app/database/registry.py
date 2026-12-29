@@ -13,6 +13,7 @@ def register_all_models() -> None:
     import app.modules.admin.models  # noqa: F401
     import app.modules.auth.models  # noqa: F401
     import app.modules.dispatch.models  # noqa: F401
+    import app.modules.documents.models  # noqa: F401
     import app.modules.drivers.models  # noqa: F401
     import app.modules.fares.models  # noqa: F401
     import app.modules.notifications.models  # noqa: F401

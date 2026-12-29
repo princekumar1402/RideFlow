@@ -64,7 +64,8 @@ export function usePassengerTripsQuery(
 
 export function useTripByRideQuery(
   rideId: string | undefined,
-  enabled = true
+  enabled = true,
+  refetchIntervalMs: number | false = false
 ) {
   return useQuery<TripRead | null>({
     queryKey: passengerQueryKeys.tripByRide(rideId ?? ""),
@@ -80,6 +81,10 @@ export function useTripByRideQuery(
     },
     enabled: Boolean(rideId) && enabled,
     retry: shouldRetryTripQuery,
+    refetchInterval: (query) =>
+      query.state.data === null && refetchIntervalMs
+        ? refetchIntervalMs
+        : false,
   });
 }
 
