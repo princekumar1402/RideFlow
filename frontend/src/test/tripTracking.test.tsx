@@ -268,9 +268,14 @@ describe("M12.3C Active Trip Tracking & WebSocket Integration", () => {
     });
 
     // Ticket used in query param; JWT access token NEVER appears in WS URL
-    expect(ticketPayloads).toEqual([
-      { purpose: "trip_tracking", trip_id: "trip-4410" },
-    ]);
+    expect(ticketPayloads).toContainEqual({
+      purpose: "trip_tracking",
+      trip_id: "trip-4410",
+    });
+    expect(ticketPayloads).toContainEqual({
+      purpose: "trip_chat",
+      trip_id: "trip-4410",
+    });
     expect(sockets[0].url).toContain("ticket=ws-ticket-123");
     expect(sockets[0].url).not.toContain("secret-jwt-access");
 

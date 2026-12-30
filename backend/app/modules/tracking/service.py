@@ -160,6 +160,33 @@ class WsTicketService:
                 f"Real-time tracking is not available for trip in '{trip.status.value}' state."
             )
 
+    async def _authorize_trip_chat_participant(
+        self,
+        user: User,
+        trip_id: uuid.UUID,
+    ) -> None:
+        trip = await self.trip_repo.get_by_id_hydrated(trip_id)
+        if trip is None:
+            raise WsTicketNotFoundError("Trip not found.")
+
+        authorized = False
+        if user.role == UserRole.PASSENGER and trip.passenger_id == user.id:
+            authorized = True
+        elif user.role == UserRole.DRIVER:
+            driver_profile = await self.driver_repo.get_by_id(trip.driver_profile_id)
+            if driver_profile is not None and driver_profile.user_id == user.id:
+                authorized = True
+
+        if not authorized:
+            raise WsTicketUnauthorizedError(
+                "You are not authorized to access chat for this trip."
+            )
+
+        if trip.status not in _ACTIVE_TRACKING_TRIP_STATUSES:
+            raise WsTicketConflictError(
+                f"In-trip chat is not active for trip in '{trip.status.value}' state."
+            )
+
     async def _authorize_driver_location_publisher(
         self,
         user: User,
@@ -211,6 +238,9 @@ class WsTicketService:
         elif payload.purpose == WsTicketPurpose.TRIP_TRACKING:
             assert payload.trip_id is not None
             await self._authorize_trip_participant(current_user, payload.trip_id)
+        elif payload.purpose == WsTicketPurpose.TRIP_CHAT:
+            assert payload.trip_id is not None
+            await self._authorize_trip_chat_participant(current_user, payload.trip_id)
 
         raw_ticket = secrets.token_urlsafe(32)
         ticket_hash = hash_ws_ticket(raw_ticket)

@@ -6,10 +6,15 @@ import type {
   RideRequestListResponse,
   RideRequestRead,
   RideRequestStatus,
+  RideType,
 } from "@/types/passenger";
 
 export interface ListRidesParams {
   status?: RideRequestStatus;
+  q?: string;
+  ride_type?: RideType;
+  created_from?: string;
+  created_to?: string;
   limit?: number;
   offset?: number;
 }

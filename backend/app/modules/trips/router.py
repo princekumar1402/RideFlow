@@ -9,7 +9,7 @@ Exposes foundational Trip initialization and retrieval endpoints:
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db_session
@@ -31,7 +31,15 @@ from app.modules.tracking.service import (
     TripTrackingService,
 )
 from app.modules.trips.models import TripStatus
-from app.modules.trips.schemas import TripCancelRequest, TripListResponse, TripRead
+from app.modules.trips.chat_service import TripChatService
+from app.modules.trips.schemas import (
+    TripCancelRequest,
+    TripListResponse,
+    TripMessageCreate,
+    TripMessageListResponse,
+    TripMessageRead,
+    TripRead,
+)
 from app.modules.trips.service import (
     DispatchNotFoundForTripError,
     InvalidDispatchForTripError,
@@ -75,6 +83,13 @@ def get_trip_fare_service(
 ) -> FareService:
     """Provide a FareService instance bound to the request's AsyncSession."""
     return FareService(session)
+
+
+def get_trip_chat_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> TripChatService:
+    """Provide a TripChatService instance bound to the request's AsyncSession."""
+    return TripChatService(session)
 
 
 def _raise_trip_http_error(exc: TripError) -> None:
@@ -463,3 +478,78 @@ async def get_trip_fare(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
+
+
+@router.get(
+    "/{trip_id}/messages",
+    response_model=TripMessageListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve cursor-paginated in-trip chat history",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not an authorized participant of this trip"},
+        404: {"description": "Trip not found"},
+    },
+)
+async def list_trip_messages(
+    trip_id: uuid.UUID,
+    after_seq: int | None = Query(
+        default=None,
+        ge=0,
+        description="Return messages with sequence number strictly greater than after_seq.",
+    ),
+    limit: int = Query(
+        default=50,
+        ge=1,
+        le=100,
+        description="Maximum number of messages to return (1-100).",
+    ),
+    current_user: User = Depends(get_current_user),
+    chat_service: TripChatService = Depends(get_trip_chat_service),
+) -> TripMessageListResponse:
+    """Return deterministic ascending chat history for owning passenger or assigned driver."""
+    try:
+        return await chat_service.list_messages(
+            current_user=current_user,
+            trip_id=trip_id,
+            after_seq=after_seq,
+            limit=limit,
+        )
+    except TripError as exc:
+        _raise_trip_http_error(exc)
+
+
+@router.post(
+    "/{trip_id}/messages",
+    response_model=TripMessageRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Send a plain-text in-trip chat message",
+    responses={
+        200: {"description": "Idempotent retry returned existing message"},
+        201: {"description": "Message persisted and broadcast"},
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Not an authorized participant of this trip"},
+        404: {"description": "Trip not found"},
+        409: {"description": "Trip is not in ACCEPTED or IN_PROGRESS state"},
+        422: {"description": "Message validation failure"},
+    },
+)
+async def send_trip_message(
+    trip_id: uuid.UUID,
+    payload: TripMessageCreate,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    chat_service: TripChatService = Depends(get_trip_chat_service),
+) -> TripMessageRead:
+    """Persist a plain-text message in PostgreSQL before broadcasting via Redis Pub/Sub."""
+    try:
+        msg_read, created_new = await chat_service.send_message(
+            current_user=current_user,
+            trip_id=trip_id,
+            payload=payload,
+        )
+        if not created_new:
+            response.status_code = status.HTTP_200_OK
+        return msg_read
+    except TripError as exc:
+        _raise_trip_http_error(exc)

@@ -11,6 +11,7 @@ Exposes `/api/v1/drivers` endpoints:
 - PATCH /me/availability : Transition availability (`online` or `offline`)
 """
 
+from datetime import date
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -24,10 +25,12 @@ from app.modules.drivers.schemas import (
     DriverAvailabilityUpdate,
     DriverLocationRead,
     DriverLocationUpdate,
+    DriverOnlineHoursRead,
     DriverProfileCreate,
     DriverProfileRead,
     DriverProfileUpdate,
 )
+from app.modules.drivers.sessions import DriverOnlineHoursService
 from app.modules.drivers.service import (
     DriverLocationNotFoundError,
     DriverNotEligibleError,
@@ -46,6 +49,11 @@ from app.modules.drivers.service import (
 from app.modules.dispatch.router import _raise_dispatch_http_error, get_dispatch_service
 from app.modules.dispatch.schemas import DriverOfferListResponse
 from app.modules.dispatch.service import DispatchError, DispatchService
+from app.modules.payments.analytics import DriverEarningsAnalyticsService
+from app.modules.payments.schemas import (
+    DriverEarningsAnalyticsRead,
+    EarningsAnalyticsGranularity,
+)
 from app.modules.trips.models import TripStatus
 from app.modules.trips.router import _raise_trip_http_error, get_trip_service
 from app.modules.trips.schemas import TripListResponse, TripRead
@@ -448,3 +456,118 @@ async def list_driver_offers(
         return await dispatch_service.list_driver_offers(current_driver)
     except DispatchError as exc:
         _raise_dispatch_http_error(exc)
+
+
+def get_driver_online_hours_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> DriverOnlineHoursService:
+    return DriverOnlineHoursService(session)
+
+
+@router.get(
+    "/me/analytics/online-hours",
+    response_model=DriverOnlineHoursRead,
+    summary="Get authenticated driver's online-hours analytics",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active driver account"},
+        404: {"description": "Driver profile not found"},
+        422: {"description": "Invalid date range"},
+    },
+)
+async def get_driver_online_hours(
+    date_from: date | None = Query(
+        default=None,
+        description="Inclusive start date in Asia/Kolkata (YYYY-MM-DD).",
+    ),
+    date_to: date | None = Query(
+        default=None,
+        description="Inclusive end date in Asia/Kolkata (YYYY-MM-DD).",
+    ),
+    current_driver: User = Depends(require_driver),
+    analytics_service: DriverOnlineHoursService = Depends(
+        get_driver_online_hours_service
+    ),
+) -> DriverOnlineHoursRead:
+    """Return authenticated driver's online hours broken down by Asia/Kolkata date."""
+    try:
+        return await analytics_service.get_driver_online_hours(
+            current_user=current_driver,
+            date_from=date_from,
+            date_to=date_to,
+        )
+    except DriverProfileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except UnauthorizedDriverRoleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+
+def get_driver_earnings_analytics_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> DriverEarningsAnalyticsService:
+    return DriverEarningsAnalyticsService(session)
+
+
+@router.get(
+    "/me/analytics/earnings",
+    response_model=DriverEarningsAnalyticsRead,
+    summary="Get authenticated driver's earnings period breakdown",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Requires active driver account"},
+        404: {"description": "Driver profile not found"},
+        422: {"description": "Invalid granularity or date range"},
+    },
+)
+async def get_driver_earnings_analytics(
+    granularity: EarningsAnalyticsGranularity = Query(
+        default=EarningsAnalyticsGranularity.DAILY,
+        description="Reporting granularity: daily, weekly, or monthly.",
+    ),
+    date_from: date | None = Query(
+        default=None,
+        description="Inclusive start date in Asia/Kolkata (YYYY-MM-DD).",
+    ),
+    date_to: date | None = Query(
+        default=None,
+        description="Inclusive end date in Asia/Kolkata (YYYY-MM-DD).",
+    ),
+    current_driver: User = Depends(require_driver),
+    analytics_service: DriverEarningsAnalyticsService = Depends(
+        get_driver_earnings_analytics_service
+    ),
+) -> DriverEarningsAnalyticsRead:
+    """Return authenticated driver's daily, weekly, or monthly earnings breakdown in Asia/Kolkata."""
+    try:
+        return await analytics_service.get_driver_earnings_analytics(
+            current_user=current_driver,
+            granularity=granularity,
+            date_from=date_from,
+            date_to=date_to,
+        )
+    except DriverProfileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except UnauthorizedDriverRoleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc

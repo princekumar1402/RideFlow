@@ -13,6 +13,7 @@ import {
 import { Link, useParams } from "react-router-dom";
 import { CoordinatePickerMap } from "@/components/passenger/CoordinatePickerMap";
 import { StatusBadge } from "@/components/passenger/StatusBadge";
+import { TripChatPanel } from "@/components/trips/TripChatPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -639,6 +640,13 @@ export function DriverActiveTripPage() {
               )}
             </CardContent>
           </Card>
+
+          <TripChatPanel
+            tripId={trip.id}
+            tripStatus={trip.status}
+            currentRole="driver"
+            counterpartName={trip.passenger_name}
+          />
 
           {/* Completed Trip Fare & Cash Settlement */}
           {isCompleted ? (

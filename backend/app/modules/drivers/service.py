@@ -35,6 +35,7 @@ from app.modules.drivers.schemas import (
     DriverProfileRead,
     DriverProfileUpdate,
 )
+from app.modules.drivers.sessions import sync_availability_session_in_tx
 from app.modules.users.models import User, UserRole
 from app.modules.users.repository import UserRepository
 
@@ -304,10 +305,19 @@ class DriverService:
                 if license_changed:
                     now = datetime.now(timezone.utc)
                     if profile.approval_status == DriverApprovalStatus.APPROVED:
+                        previous_availability = profile.availability_status
                         profile.approval_status = DriverApprovalStatus.PENDING
                         profile.onboarding_status = DriverOnboardingStatus.SUBMITTED
                         profile.availability_status = DriverAvailabilityStatus.OFFLINE
                         profile.submitted_at = now
+                        await sync_availability_session_in_tx(
+                            self.session,
+                            driver_profile=profile,
+                            previous_status=previous_availability,
+                            new_status=DriverAvailabilityStatus.OFFLINE,
+                            at=now,
+                            end_reason="driver_license_compliance_reset",
+                        )
                     elif profile.onboarding_status == DriverOnboardingStatus.SUBMITTED:
                         profile.submitted_at = now
 
@@ -444,6 +454,10 @@ class DriverService:
                     "Cannot change availability while on an active trip."
                 )
 
+            prev_status = profile.availability_status
+            now = datetime.now(timezone.utc)
+            end_reason: str | None = None
+
             if payload.availability_status == DriverAvailabilityStatus.OFFLINE:
                 from app.modules.trips.models import TripStatus
                 from app.modules.trips.repository import TripRepository
@@ -459,6 +473,7 @@ class DriverService:
                         "Cannot go offline while assigned to an accepted or in-progress trip."
                     )
                 profile.availability_status = DriverAvailabilityStatus.OFFLINE
+                end_reason = "driver_offline"
             elif payload.availability_status == DriverAvailabilityStatus.ONLINE:
                 if not user.is_active:
                     raise InactiveDriverAccountError("Account is inactive.")
@@ -468,6 +483,17 @@ class DriverService:
                     raise DriverNotEligibleError(" ".join(blockers))
 
                 profile.availability_status = DriverAvailabilityStatus.ONLINE
+
+            from app.modules.drivers.sessions import sync_availability_session_in_tx
+
+            await sync_availability_session_in_tx(
+                self.session,
+                driver_profile=profile,
+                previous_status=prev_status,
+                new_status=profile.availability_status,
+                at=now,
+                end_reason=end_reason,
+            )
 
             await self.session.flush()
             await self.session.refresh(profile)

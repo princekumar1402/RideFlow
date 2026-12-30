@@ -8,6 +8,7 @@ Exposes `/api/v1/rides` endpoints strictly protected by `require_passenger`:
 - POST /{ride_id}/cancel  : Cancel an active REQUESTED ride
 """
 
+from datetime import datetime
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
@@ -18,7 +19,7 @@ from app.modules.auth.dependencies import require_passenger
 from app.modules.dispatch.router import _raise_dispatch_http_error, get_dispatch_service
 from app.modules.dispatch.schemas import DispatchCreateRequest, DispatchRead
 from app.modules.dispatch.service import DispatchError, DispatchService
-from app.modules.rides.models import RideRequestStatus
+from app.modules.rides.models import RideRequestStatus, RideType
 from app.modules.rides.schemas import (
     RideActiveRead,
     RideCancelRequest,
@@ -121,6 +122,7 @@ async def create_ride_request(
     responses={
         401: {"description": "Missing or invalid access token"},
         403: {"description": "Requires active passenger account"},
+        422: {"description": "Invalid search or date-range filter"},
     },
 )
 async def list_ride_requests(
@@ -129,16 +131,37 @@ async def list_ride_requests(
         alias="status",
         description="Optional filter by ride request status.",
     ),
+    q: str | None = Query(
+        default=None,
+        max_length=100,
+        description="Optional case-insensitive text search across pickup/drop-off addresses (max 100 chars).",
+    ),
+    ride_type: RideType | None = Query(
+        default=None,
+        description="Optional filter by ride category (standard, premium, xl).",
+    ),
+    created_from: datetime | None = Query(
+        default=None,
+        description="Optional inclusive lower bound for ride creation timestamp.",
+    ),
+    created_to: datetime | None = Query(
+        default=None,
+        description="Optional inclusive upper bound for ride creation timestamp.",
+    ),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     current_passenger: User = Depends(require_passenger),
     ride_service: RideService = Depends(get_ride_service),
 ) -> RideRequestListResponse:
-    """List passenger ride requests newest-first after reconciling stale expirations."""
+    """List passenger ride requests newest-first with optional server-side filters."""
     try:
         return await ride_service.list_ride_requests(
             current_passenger,
             status_filter=status_filter,
+            q=q,
+            ride_type=ride_type,
+            created_from=created_from,
+            created_to=created_to,
             limit=limit,
             offset=offset,
         )

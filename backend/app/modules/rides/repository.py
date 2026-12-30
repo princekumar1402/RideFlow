@@ -304,13 +304,41 @@ class RideRepository:
         passenger_id: uuid.UUID,
         *,
         status: RideRequestStatus | None = None,
+        q: str | None = None,
+        ride_type: RideType | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[list[RideRequest], int]:
-        """List paginated rides owned by `passenger_id`, newest first."""
+        """List paginated rides owned by `passenger_id`, newest first, with server-side filters."""
         filters: list[Any] = [RideRequest.passenger_id == passenger_id]
         if status is not None:
             filters.append(RideRequest.status == status)
+        if ride_type is not None:
+            filters.append(RideRequest.ride_type == ride_type)
+        if created_from is not None:
+            filters.append(RideRequest.created_at >= created_from)
+        if created_to is not None:
+            filters.append(RideRequest.created_at <= created_to)
+        if q is not None:
+            cleaned = q.strip()
+            if cleaned:
+                escaped = (
+                    cleaned.replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                )
+                pattern = f"%{escaped}%"
+                text_cond = or_(
+                    RideRequest.pickup_address.ilike(pattern, escape="\\"),
+                    RideRequest.dropoff_address.ilike(pattern, escape="\\"),
+                )
+                try:
+                    parsed_id = uuid.UUID(cleaned)
+                    filters.append(or_(text_cond, RideRequest.id == parsed_id))
+                except ValueError:
+                    filters.append(text_cond)
 
         total = int(
             (

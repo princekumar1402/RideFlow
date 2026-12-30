@@ -428,3 +428,97 @@ class DriverLocation(Base):
             f"<DriverLocation driver_profile_id={self.driver_profile_id} "
             f"updated_at={self.updated_at}>"
         )
+
+
+class DriverAvailabilitySession(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """
+    Persistent driver online/on-trip availability session (`N:1` with `driver_profiles`).
+
+    Both `ONLINE` and `ON_TRIP` count toward active availability (`D-M18B-4`).
+    Enforces at most ONE open session (`ended_at IS NULL`) per driver via a partial
+    unique PostgreSQL index.
+    """
+
+    __tablename__ = "driver_availability_sessions"
+
+    driver_profile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("driver_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        comment="Owning DriverProfile ID",
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        comment="UTC timestamp when driver entered active availability",
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="UTC timestamp when driver returned offline (NULL while active)",
+    )
+    start_status: Mapped[DriverAvailabilityStatus] = mapped_column(
+        Enum(
+            DriverAvailabilityStatus,
+            name="driver_availability_status",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+            create_type=False,
+        ),
+        nullable=False,
+        comment="Availability status at session open ('online' or 'on_trip')",
+    )
+    end_status: Mapped[DriverAvailabilityStatus | None] = mapped_column(
+        Enum(
+            DriverAvailabilityStatus,
+            name="driver_availability_status",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+            create_type=False,
+        ),
+        nullable=True,
+        comment="Availability status at session close ('offline')",
+    )
+    end_reason: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="Reason the session closed (e.g. driver_offline, user_deactivated)",
+    )
+
+    driver_profile: Mapped["DriverProfile"] = relationship(
+        "DriverProfile",
+        foreign_keys=[driver_profile_id],
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "start_status IN ('online', 'on_trip')",
+            name="availability_session_start_active",
+        ),
+        CheckConstraint(
+            "ended_at IS NULL OR ended_at >= started_at",
+            name="availability_session_end_after_start",
+        ),
+        Index(
+            "uq_driver_open_availability_session",
+            driver_profile_id,
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+        Index(
+            "ix_driver_availability_sessions_driver_started",
+            driver_profile_id,
+            text("started_at DESC"),
+        ),
+        Index(
+            "ix_driver_availability_sessions_driver_ended",
+            driver_profile_id,
+            ended_at,
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<DriverAvailabilitySession id={self.id} driver_profile_id={self.driver_profile_id} "
+            f"started_at={self.started_at} ended_at={self.ended_at}>"
+        )

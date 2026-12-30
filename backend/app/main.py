@@ -25,6 +25,7 @@ from app.core.security_headers import (
 )
 from app.database.session import close_db_connection
 from app.modules.notifications.manager import notification_connection_manager
+from app.modules.tracking.chat_manager import trip_chat_connection_manager
 from app.modules.tracking.manager import trip_connection_manager
 from app.api.v1.router import api_router
 
@@ -54,6 +55,7 @@ async def lifespan(app: FastAPI):
     # Shutdown
     logger.info("Shutting down %s...", settings.APP_TITLE)
     await notification_connection_manager.shutdown()
+    await trip_chat_connection_manager.shutdown()
     await trip_connection_manager.shutdown()
     await close_redis()
     await close_db_connection()

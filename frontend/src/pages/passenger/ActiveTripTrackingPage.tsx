@@ -11,6 +11,7 @@ import {
 import { Link, useParams } from "react-router-dom";
 import { CoordinatePickerMap } from "@/components/passenger/CoordinatePickerMap";
 import { StatusBadge } from "@/components/passenger/StatusBadge";
+import { TripChatPanel } from "@/components/trips/TripChatPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -313,6 +314,15 @@ export function ActiveTripTrackingPage({
               />
             );
           })()}
+
+          <div className="mt-gutter-md">
+            <TripChatPanel
+              tripId={trip.id}
+              tripStatus={trip.status}
+              currentRole="passenger"
+              counterpartName={trip.driver_name}
+            />
+          </div>
         </div>
 
         {/* Info & Controls Column */}

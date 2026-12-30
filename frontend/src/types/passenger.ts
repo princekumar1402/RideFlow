@@ -205,6 +205,7 @@ export interface TripListResponse {
 export type WsTicketPurpose =
   | "driver_location"
   | "trip_tracking"
+  | "trip_chat"
   | "user_notifications";
 
 export interface WsTicketRequest {
@@ -518,3 +519,59 @@ export type NotificationWsFrame =
   | { type: "heartbeat" }
   | { type: "pong" }
   | { type: "status"; realtime_available?: boolean };
+
+export type ChatParticipantRole = "passenger" | "driver";
+
+export interface TripMessageRead {
+  id: string;
+  trip_id: string;
+  sender_user_id: string;
+  sender_role: ChatParticipantRole;
+  sender_display_name?: string | null;
+  body: string;
+  client_message_id?: string | null;
+  seq: number;
+  created_at: string;
+}
+
+export interface TripMessageCreate {
+  body: string;
+  client_message_id?: string | null;
+}
+
+export interface TripMessageListResponse {
+  trip_id: string;
+  items: TripMessageRead[];
+  limit: number;
+  after_seq?: number | null;
+  latest_seq: number;
+  has_more: boolean;
+}
+
+export type TripChatWsFrame =
+  | {
+      type: "chat_ready";
+      trip_id: string;
+      latest_seq: number;
+    }
+  | {
+      type: "chat_message";
+      trip_id: string;
+      message: TripMessageRead;
+    }
+  | {
+      type: "trip_status";
+      trip_id: string;
+      status: string;
+      reason?: string | null;
+    }
+  | {
+      type: "status";
+      realtime_available?: boolean;
+    }
+  | {
+      type: "heartbeat";
+    }
+  | {
+      type: "pong";
+    };

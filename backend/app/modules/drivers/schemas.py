@@ -347,3 +347,25 @@ class DriverLocationRead(BaseModel):
     updated_at: datetime
     redis_synced: bool = False
     live_broadcast_sent: bool = False
+
+
+class DriverDailyOnlineHoursItem(BaseModel):
+    """Single IST calendar day online-hours bucket."""
+
+    date: date
+    online_seconds: int
+    online_hours: float
+
+
+class DriverOnlineHoursRead(BaseModel):
+    """Driver online-hours analytics response (`Asia/Kolkata`)."""
+
+    timezone: str
+    date_from: date
+    date_to: date
+    total_online_seconds: int
+    total_online_hours: float
+    currently_online: bool
+    active_session_started_at: datetime | None = None
+    sessions_count: int
+    daily_breakdown: list[DriverDailyOnlineHoursItem]

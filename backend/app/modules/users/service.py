@@ -24,6 +24,7 @@ from app.modules.auth.repository import RefreshTokenRepository
 from app.modules.dispatch.repository import DispatchRepository
 from app.modules.drivers.models import DriverAvailabilityStatus
 from app.modules.drivers.repository import DriverRepository
+from app.modules.drivers.sessions import sync_availability_session_in_tx
 from app.modules.rides.repository import RideRepository
 from app.modules.users.models import User, UserRole
 from app.modules.users.repository import PassengerProfileRepository, UserRepository
@@ -279,8 +280,17 @@ class UserService:
                             driver_meta.id
                         )
                         if driver_profile is not None:
+                            previous_availability = driver_profile.availability_status
                             driver_profile.availability_status = (
                                 DriverAvailabilityStatus.OFFLINE
+                            )
+                            await sync_availability_session_in_tx(
+                                self.session,
+                                driver_profile=driver_profile,
+                                previous_status=previous_availability,
+                                new_status=DriverAvailabilityStatus.OFFLINE,
+                                at=now,
+                                end_reason="account_deactivated",
                             )
                             await self.session.flush()
                         if (

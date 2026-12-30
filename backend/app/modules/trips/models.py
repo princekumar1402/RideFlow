@@ -13,18 +13,23 @@ from typing import TYPE_CHECKING
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
     Index,
     String,
+    Text,
+    UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.database.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utc_now
+from app.modules.users.models import UserRole
 
 if TYPE_CHECKING:
     from app.modules.dispatch.models import RideDispatch
@@ -138,6 +143,13 @@ class Trip(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
         comment="Optional reason for trip cancellation",
     )
+    chat_next_seq: Mapped[int] = mapped_column(
+        BigInteger,
+        default=1,
+        server_default=text("1"),
+        nullable=False,
+        comment="Monotonic per-trip chat sequence allocator (locked via Trip FOR UPDATE)",
+    )
 
     # Relationships
     ride_request: Mapped["RideRequest"] = relationship(
@@ -174,6 +186,10 @@ class Trip(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             "status <> 'cancelled' OR cancelled_at IS NOT NULL",
             name="cancelled_requires_timestamp",
         ),
+        CheckConstraint(
+            "chat_next_seq >= 1",
+            name="trip_chat_next_seq_pos",
+        ),
         Index(
             "uq_trips_ride_request_id_active",
             ride_request_id,
@@ -209,4 +225,104 @@ class Trip(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             f"<Trip id={self.id} ride_request_id={self.ride_request_id} "
             f"dispatch_id={self.dispatch_id} driver_profile_id={self.driver_profile_id} "
             f"status={self.status.value}>"
+        )
+
+
+class TripMessage(Base, UUIDPrimaryKeyMixin):
+    """
+    Persistent plain-text in-trip chat message (`N:1` linked to `trips.id`).
+
+    Sequence numbers (`seq`) are allocated per-trip under a `Trip` `FOR UPDATE`
+    row lock so commit order and deterministic history ordering always match.
+    Retention (`expires_at`) is anchored to `Trip.completed_at` / `Trip.cancelled_at`.
+    """
+
+    __tablename__ = "trip_messages"
+
+    trip_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("trips.id", ondelete="CASCADE"),
+        nullable=False,
+        comment="Owning Trip ID",
+    )
+    sender_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+        comment="Author User ID (passenger or assigned driver user)",
+    )
+    sender_role: Mapped[UserRole] = mapped_column(
+        Enum(
+            UserRole,
+            name="user_role",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=True,
+            create_type=False,
+        ),
+        nullable=False,
+        comment="Participant role at send time ('passenger' or 'driver')",
+    )
+    body: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        comment="Plain-text chat body (1-500 chars, non-whitespace)",
+    )
+    client_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=True,
+        comment="Optional client-generated idempotency UUID",
+    )
+    seq: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+        comment="Monotonic per-trip 1-based message sequence number",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        server_default=func.now(),
+        nullable=False,
+        comment="UTC timestamp when the message was persisted",
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="UTC retention expiry timestamp computed from trip completion/cancellation",
+    )
+
+    trip: Mapped["Trip"] = relationship("Trip", foreign_keys=[trip_id])
+    sender: Mapped["User"] = relationship("User", foreign_keys=[sender_user_id])
+
+    __table_args__ = (
+        CheckConstraint(
+            "sender_role IN ('passenger', 'driver')",
+            name="trip_message_sender_role_valid",
+        ),
+        CheckConstraint(
+            "char_length(btrim(body)) >= 1 AND char_length(body) <= 500",
+            name="trip_message_body_len",
+        ),
+        CheckConstraint("seq >= 1", name="trip_message_seq_pos"),
+        UniqueConstraint("trip_id", "seq", name="uq_trip_messages_trip_seq"),
+        Index(
+            "uq_trip_messages_idempotency",
+            trip_id,
+            sender_user_id,
+            client_message_id,
+            unique=True,
+            postgresql_where=text("client_message_id IS NOT NULL"),
+        ),
+        Index("ix_trip_messages_trip_seq", trip_id, seq),
+        Index(
+            "ix_trip_messages_expires_at",
+            expires_at,
+            postgresql_where=text("expires_at IS NOT NULL"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<TripMessage id={self.id} trip_id={self.trip_id} "
+            f"seq={self.seq} sender_role={self.sender_role.value}>"
         )

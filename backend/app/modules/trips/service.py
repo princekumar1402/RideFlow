@@ -10,13 +10,15 @@ Implements:
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
 
 from app.modules.dispatch.models import DispatchStatus, RideDispatch
 from app.modules.dispatch.repository import (
@@ -30,6 +32,7 @@ from app.modules.drivers.models import (
     DriverProfile,
 )
 from app.modules.drivers.repository import DriverRepository
+from app.modules.drivers.sessions import sync_availability_session_in_tx
 from app.modules.fares.repository import FareRepository
 from app.modules.rides.models import RideRequest, RideRequestStatus
 from app.modules.rides.repository import RideRepository
@@ -705,6 +708,12 @@ class TripService:
                     responded_at=now,
                 )
             await self.session.flush()
+            from app.modules.trips.chat_repository import TripChatRepository
+
+            await TripChatRepository(self.session).set_expiration_for_trip(
+                trip_id=trip.id,
+                expires_at=now + timedelta(days=settings.TRIP_CHAT_RETENTION_DAYS),
+            )
             await self.session.refresh(trip)
             from app.modules.notifications.events import emit_driver_assigned_in_tx
 
@@ -789,8 +798,22 @@ class TripService:
             )
 
             await self.trip_repo.mark_started(trip, started_at=now)
+            previous_availability = driver_profile.availability_status
             driver_profile.availability_status = DriverAvailabilityStatus.ON_TRIP
+            await sync_availability_session_in_tx(
+                self.session,
+                driver_profile=driver_profile,
+                previous_status=previous_availability,
+                new_status=DriverAvailabilityStatus.ON_TRIP,
+                at=now,
+            )
             await self.session.flush()
+            from app.modules.trips.chat_repository import TripChatRepository
+
+            await TripChatRepository(self.session).set_expiration_for_trip(
+                trip_id=trip.id,
+                expires_at=now + timedelta(days=settings.TRIP_CHAT_RETENTION_DAYS),
+            )
             await self.session.refresh(trip)
             from app.modules.notifications.events import emit_trip_started_in_tx
 
@@ -883,7 +906,15 @@ class TripService:
                 )
 
             await self.trip_repo.mark_completed(trip, completed_at=now)
+            previous_availability = driver_profile.availability_status
             driver_profile.availability_status = DriverAvailabilityStatus.ONLINE
+            await sync_availability_session_in_tx(
+                self.session,
+                driver_profile=driver_profile,
+                previous_status=previous_availability,
+                new_status=DriverAvailabilityStatus.ONLINE,
+                at=now,
+            )
             if dispatch.status == DispatchStatus.MATCHED:
                 await self.dispatch_repo.mark_completed(dispatch)
             if ride.status == RideRequestStatus.REQUESTED:
@@ -901,6 +932,12 @@ class TripService:
 
             await EarningsService(self.session).record_trip_earning_in_tx(
                 trip_id=trip.id
+            )
+            from app.modules.trips.chat_repository import TripChatRepository
+
+            await TripChatRepository(self.session).set_expiration_for_trip(
+                trip_id=trip.id,
+                expires_at=now + timedelta(days=settings.TRIP_CHAT_RETENTION_DAYS),
             )
             await self.session.refresh(trip)
             from app.modules.notifications.events import emit_trip_completed_in_tx
@@ -921,16 +958,15 @@ class TripService:
             trip.driver_profile_id,
             trip.ride_request_id,
         )
-        from app.core.redis import publish_trip_event
+        from app.core.redis import publish_trip_chat_event, publish_trip_event
 
-        await publish_trip_event(
-            trip.id,
-            {
-                "type": "trip_status",
-                "trip_id": str(trip.id),
-                "status": "completed",
-            },
-        )
+        terminal_payload = {
+            "type": "trip_status",
+            "trip_id": str(trip.id),
+            "status": "completed",
+        }
+        await publish_trip_event(trip.id, terminal_payload)
+        await publish_trip_chat_event(trip.id, terminal_payload)
         return result
 
     async def cancel_trip(
@@ -1039,13 +1075,33 @@ class TripService:
                 )
 
             if driver_profile.availability_status == DriverAvailabilityStatus.ON_TRIP:
+                previous_availability = driver_profile.availability_status
                 driver_user = await self.user_repo.get_by_id(driver_profile.user_id)
                 if driver_user is not None and driver_user.is_active:
                     driver_profile.availability_status = DriverAvailabilityStatus.ONLINE
                 else:
                     driver_profile.availability_status = DriverAvailabilityStatus.OFFLINE
+                await sync_availability_session_in_tx(
+                    self.session,
+                    driver_profile=driver_profile,
+                    previous_status=previous_availability,
+                    new_status=driver_profile.availability_status,
+                    at=now,
+                    end_reason=(
+                        "trip_cancelled_ineligible"
+                        if driver_profile.availability_status
+                        == DriverAvailabilityStatus.OFFLINE
+                        else None
+                    ),
+                )
 
             await self.session.flush()
+            from app.modules.trips.chat_repository import TripChatRepository
+
+            await TripChatRepository(self.session).set_expiration_for_trip(
+                trip_id=trip.id,
+                expires_at=now + timedelta(days=settings.TRIP_CHAT_RETENTION_DAYS),
+            )
             await self.session.refresh(trip)
             from app.modules.notifications.events import emit_trip_cancelled_in_tx
 
@@ -1064,17 +1120,16 @@ class TripService:
             trip.driver_profile_id,
             trip.ride_request_id,
         )
-        from app.core.redis import publish_trip_event
+        from app.core.redis import publish_trip_chat_event, publish_trip_event
 
-        await publish_trip_event(
-            trip.id,
-            {
-                "type": "trip_status",
-                "trip_id": str(trip.id),
-                "status": "cancelled",
-                "reason": trip.cancellation_reason,
-            },
-        )
+        terminal_payload = {
+            "type": "trip_status",
+            "trip_id": str(trip.id),
+            "status": "cancelled",
+            "reason": trip.cancellation_reason,
+        }
+        await publish_trip_event(trip.id, terminal_payload)
+        await publish_trip_chat_event(trip.id, terminal_payload)
         return result
 
 
@@ -1137,6 +1192,7 @@ async def cancel_active_trip_for_cascade(
         )
 
     if driver_profile is not None:
+        previous_availability = driver_profile.availability_status
         if force_driver_offline:
             driver_profile.availability_status = DriverAvailabilityStatus.OFFLINE
         elif driver_profile.availability_status == DriverAvailabilityStatus.ON_TRIP:
@@ -1145,6 +1201,25 @@ async def cancel_active_trip_for_cascade(
                 driver_profile.availability_status = DriverAvailabilityStatus.ONLINE
             else:
                 driver_profile.availability_status = DriverAvailabilityStatus.OFFLINE
+        await sync_availability_session_in_tx(
+            session,
+            driver_profile=driver_profile,
+            previous_status=previous_availability,
+            new_status=driver_profile.availability_status,
+            at=cancelled_at,
+            end_reason=(
+                "cascade_force_offline"
+                if driver_profile.availability_status
+                == DriverAvailabilityStatus.OFFLINE
+                else None
+            ),
+        )
 
+    from app.modules.trips.chat_repository import TripChatRepository
+
+    await TripChatRepository(session).set_expiration_for_trip(
+        trip_id=trip.id,
+        expires_at=cancelled_at + timedelta(days=settings.TRIP_CHAT_RETENTION_DAYS),
+    )
     await session.flush()
     return trip

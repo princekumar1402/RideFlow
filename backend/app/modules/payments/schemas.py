@@ -2,7 +2,8 @@
 RideFlow — Payments Domain Schemas (Milestone 10, Phase 2)
 """
 
-from datetime import datetime
+from datetime import date, datetime
+import enum
 from typing import Any, Literal
 import uuid
 
@@ -631,3 +632,45 @@ class ManualPayoutSettleRequest(BaseModel):
         if len(cleaned) < 3:
             raise ValueError("bank_reference must contain at least 3 characters.")
         return cleaned
+
+
+class EarningsAnalyticsGranularity(str, enum.Enum):
+    """Supported reporting granularities for driver earnings analytics."""
+
+    DAILY = "daily"
+    WEEKLY = "weekly"
+    MONTHLY = "monthly"
+
+
+class DriverEarningsPeriodItem(BaseModel):
+    """Single IST reporting period (day, ISO week, or calendar month) bucket."""
+
+    period_start: date
+    period_end: date
+    total_earnings_paise: int
+    gross_credits_paise: int
+    deductions_and_reversals_paise: int
+    completed_trips: int
+    online_seconds: int
+    online_hours: float
+    earnings_per_online_hour_paise: int | None = None
+
+
+class DriverEarningsAnalyticsRead(BaseModel):
+    """Driver earnings breakdown response (`Asia/Kolkata`)."""
+
+    timezone: str
+    currency: str
+    granularity: EarningsAnalyticsGranularity
+    date_from: date
+    date_to: date
+    total_earnings_paise: int
+    gross_credits_paise: int
+    deductions_and_reversals_paise: int
+    total_completed_trips: int
+    total_online_seconds: int
+    total_online_hours: float
+    earnings_per_online_hour_paise: int | None = None
+    currently_online: bool
+    active_session_started_at: datetime | None = None
+    periods: list[DriverEarningsPeriodItem]
