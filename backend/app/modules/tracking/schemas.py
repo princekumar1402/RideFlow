@@ -15,6 +15,7 @@ class WsTicketPurpose(str, enum.Enum):
 
     DRIVER_LOCATION = "driver_location"
     TRIP_TRACKING = "trip_tracking"
+    TRIP_CHAT = "trip_chat"
     USER_NOTIFICATIONS = "user_notifications"
 
 
@@ -28,8 +29,13 @@ class WsTicketRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_purpose_trip_binding(self) -> "WsTicketRequest":
-        if self.purpose == WsTicketPurpose.TRIP_TRACKING and self.trip_id is None:
-            raise ValueError("trip_id is required when purpose is 'trip_tracking'.")
+        if self.purpose in (
+            WsTicketPurpose.TRIP_TRACKING,
+            WsTicketPurpose.TRIP_CHAT,
+        ) and self.trip_id is None:
+            raise ValueError(
+                f"trip_id is required when purpose is '{self.purpose.value}'."
+            )
         if self.purpose == WsTicketPurpose.DRIVER_LOCATION and self.trip_id is not None:
             raise ValueError("trip_id must not be set when purpose is 'driver_location'.")
         if self.purpose == WsTicketPurpose.USER_NOTIFICATIONS and self.trip_id is not None:

@@ -60,9 +60,11 @@ class RetentionPurgeReport:
     financial_archived: int = 0
     standard_notifications_purged: int = 0
     standard_deliveries_purged: int = 0
+    trip_chat_messages_purged: int = 0
     attempts_eligible: int = 0
     financial_archive_eligible: int = 0
     standard_eligible: int = 0
+    trip_chat_eligible: int = 0
     dry_run: bool = False
 
 
@@ -197,6 +199,16 @@ class NotificationRetentionWorker:
                 report.standard_eligible = min(std_cnt, effective_batch)
                 report.financial_archive_eligible = min(fin_cnt, effective_batch)
                 report.attempts_eligible = min(att_cnt, effective_batch)
+
+                from app.modules.trips.chat_repository import TripChatRepository
+
+                chat_cutoff = pg_now - timedelta(
+                    days=self._settings.TRIP_CHAT_RETENTION_DAYS
+                )
+                chat_cnt = await TripChatRepository(session).count_expired_messages(
+                    cutoff=chat_cutoff
+                )
+                report.trip_chat_eligible = min(chat_cnt, effective_batch)
             return report
 
         # 1. Purge eligible attempt history using PostgreSQL SECURITY DEFINER function
@@ -299,6 +311,26 @@ class NotificationRetentionWorker:
                     )
                     report.standard_notifications_purged = int(notif_res.rowcount or 0)
 
+        # 4. Purge expired terminal-trip chat messages (30d after completion/cancellation)
+        from app.modules.trips.chat_repository import TripChatRepository
+
+        chat_batch = max(
+            1,
+            min(batch_size or self._settings.TRIP_CHAT_PURGE_BATCH_SIZE, 5000),
+        )
+        async with self.session_factory() as session:
+            async with session.begin():
+                pg_now = await _get_db_now(session)
+                chat_cutoff = pg_now - timedelta(
+                    days=self._settings.TRIP_CHAT_RETENTION_DAYS
+                )
+                report.trip_chat_messages_purged = await TripChatRepository(
+                    session
+                ).purge_expired_messages(
+                    cutoff=chat_cutoff,
+                    batch_size=chat_batch,
+                )
+
         return report
 
 
@@ -336,9 +368,11 @@ async def _run_retention_cli(
                         "financial_archived": report.financial_archived,
                         "standard_notifications_purged": report.standard_notifications_purged,
                         "standard_deliveries_purged": report.standard_deliveries_purged,
+                        "trip_chat_messages_purged": report.trip_chat_messages_purged,
                         "attempts_eligible": report.attempts_eligible,
                         "financial_archive_eligible": report.financial_archive_eligible,
                         "standard_eligible": report.standard_eligible,
+                        "trip_chat_eligible": report.trip_chat_eligible,
                         "dry_run": report.dry_run,
                     }
                 )

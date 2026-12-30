@@ -30,6 +30,7 @@ from app.modules.drivers.service import (
 )
 from app.modules.notifications.manager import notification_connection_manager
 from app.modules.notifications.service import NotificationService
+from app.modules.tracking.chat_manager import trip_chat_connection_manager
 from app.modules.tracking.manager import trip_connection_manager
 from app.modules.tracking.schemas import (
     WsTicketPurpose,
@@ -470,3 +471,119 @@ async def user_notifications_websocket(websocket: WebSocket) -> None:
         logger.debug("Notification WS closed for user_id=%s: %s", claims.user_id, exc)
     finally:
         await notification_connection_manager.unsubscribe(claims.user_id, websocket)
+
+
+@router.websocket("/trips/{trip_id}/chat")
+async def trip_chat_websocket(websocket: WebSocket, trip_id: uuid.UUID) -> None:
+    """
+    Authenticated single-use-ticket WebSocket for real-time passenger-driver
+    in-trip chat (`trip:chat:{trip_id}`).
+    """
+    ticket = websocket.query_params.get("ticket")
+    if not ticket:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    try:
+        async with async_session_factory() as session:
+            ticket_svc = WsTicketService(session)
+            claims = await ticket_svc.consume_ticket(
+                raw_ticket=ticket,
+                expected_purpose=WsTicketPurpose.TRIP_CHAT,
+                expected_trip_id=trip_id,
+            )
+            await ticket_svc._authorize_trip_chat_participant(
+                user=await ticket_svc.user_repo.get_by_id(claims.user_id),
+                trip_id=trip_id,
+            )
+    except WsTicketServiceUnavailableError:
+        await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
+        return
+    except WsTicketConflictError:
+        await websocket.accept()
+        await websocket.send_json(
+            {
+                "type": "trip_status",
+                "trip_id": str(trip_id),
+                "status": "inactive",
+            }
+        )
+        await websocket.close(code=1000)
+        return
+    except Exception:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    await websocket.accept()
+
+    subscribed = await trip_chat_connection_manager.subscribe(trip_id, websocket)
+    if not subscribed:
+        await websocket.send_json({"type": "status", "realtime_available": False})
+        await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
+        return
+
+    try:
+        from app.modules.trips.chat_repository import TripChatRepository
+
+        async with async_session_factory() as session:
+            fresh_trip = await TripRepository(session).get_by_id(trip_id)
+            if fresh_trip is None or fresh_trip.status in (
+                TripStatus.COMPLETED,
+                TripStatus.CANCELLED,
+            ):
+                term_payload = {
+                    "type": "trip_status",
+                    "trip_id": str(trip_id),
+                    "status": fresh_trip.status.value if fresh_trip else "cancelled",
+                }
+                if fresh_trip is not None and fresh_trip.cancellation_reason:
+                    term_payload["reason"] = fresh_trip.cancellation_reason
+                await websocket.send_json(term_payload)
+                await websocket.close(code=1000)
+                return
+
+            _, latest_seq, _ = await TripChatRepository(session).list_messages_for_trip(
+                trip_id=trip_id,
+                after_seq=None,
+                limit=1,
+            )
+
+        await websocket.send_json(
+            {
+                "type": "chat_ready",
+                "trip_id": str(trip_id),
+                "latest_seq": latest_seq,
+            }
+        )
+
+        awaiting_pong = False
+        while True:
+            wait_timeout = (
+                settings.TRACKING_WS_HEARTBEAT_TIMEOUT_SECONDS
+                if awaiting_pong
+                else settings.TRACKING_WS_HEARTBEAT_INTERVAL_SECONDS
+            )
+            try:
+                raw_text = await asyncio.wait_for(
+                    websocket.receive_text(),
+                    timeout=wait_timeout,
+                )
+                awaiting_pong = False
+                try:
+                    msg = json.loads(raw_text)
+                    if isinstance(msg, dict) and msg.get("type") == "ping":
+                        await websocket.send_json({"type": "pong"})
+                except ValueError:
+                    pass
+            except asyncio.TimeoutError:
+                if awaiting_pong:
+                    await websocket.close(code=1001)
+                    break
+                await websocket.send_json({"type": "heartbeat"})
+                awaiting_pong = True
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.debug("Trip chat WS closed for trip_id=%s: %s", trip_id, exc)
+    finally:
+        await trip_chat_connection_manager.unsubscribe(trip_id, websocket)

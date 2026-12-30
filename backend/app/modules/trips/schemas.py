@@ -71,3 +71,56 @@ class TripListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class TripMessageCreate(BaseModel):
+    """Plain-text in-trip chat message creation payload (`POST /api/v1/trips/{trip_id}/messages`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    body: str
+    client_message_id: uuid.UUID | None = None
+
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str) -> str:
+        from app.core.config import settings
+
+        if not isinstance(value, str):
+            raise ValueError("body must be a string.")
+        if "\x00" in value:
+            raise ValueError("body cannot contain null bytes.")
+        if not value.strip():
+            raise ValueError("body must contain at least 1 non-whitespace character.")
+        if len(value) > settings.TRIP_CHAT_MAX_MESSAGE_LENGTH:
+            raise ValueError(
+                f"body cannot exceed {settings.TRIP_CHAT_MAX_MESSAGE_LENGTH} characters."
+            )
+        return value
+
+
+class TripMessageRead(BaseModel):
+    """Public representation of a persisted in-trip chat message."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    trip_id: uuid.UUID
+    sender_user_id: uuid.UUID
+    sender_role: str
+    sender_display_name: str | None = None
+    body: str
+    client_message_id: uuid.UUID | None = None
+    seq: int
+    created_at: datetime
+
+
+class TripMessageListResponse(BaseModel):
+    """Cursor-paginated ascending list of in-trip chat messages."""
+
+    trip_id: uuid.UUID
+    items: list[TripMessageRead]
+    limit: int
+    after_seq: int | None = None
+    latest_seq: int
+    has_more: bool

@@ -301,6 +301,11 @@ class Settings(BaseSettings):
     NOTIFICATION_FINANCIAL_AUDIT_RETENTION_DAYS: int = 2555
     NOTIFICATION_PURGE_BATCH_SIZE: int = 1000
 
+    # --- In-Trip Chat (Milestone 18B.1 / API-039) ---
+    TRIP_CHAT_MAX_MESSAGE_LENGTH: int = 500
+    TRIP_CHAT_RETENTION_DAYS: int = 30
+    TRIP_CHAT_PURGE_BATCH_SIZE: int = 1000
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def parsed_allowed_origins(self) -> list[str]:
@@ -752,6 +757,12 @@ class Settings(BaseSettings):
             raise ValueError("AUTH_EMAIL_VERIFICATION_TOKEN_EXPIRE_MINUTES must be >= 1.")
         if self.AUTH_TOKEN_RESEND_COOLDOWN_SECONDS < 0:
             raise ValueError("AUTH_TOKEN_RESEND_COOLDOWN_SECONDS must be >= 0.")
+        if self.TRIP_CHAT_MAX_MESSAGE_LENGTH < 1:
+            raise ValueError("TRIP_CHAT_MAX_MESSAGE_LENGTH must be >= 1.")
+        if self.TRIP_CHAT_RETENTION_DAYS < 1:
+            raise ValueError("TRIP_CHAT_RETENTION_DAYS must be >= 1.")
+        if self.TRIP_CHAT_PURGE_BATCH_SIZE < 1:
+            raise ValueError("TRIP_CHAT_PURGE_BATCH_SIZE must be >= 1.")
 
         parsed_frontend = urlparse((self.FRONTEND_BASE_URL or "").strip())
         if parsed_frontend.scheme not in {"http", "https"} or not parsed_frontend.netloc:

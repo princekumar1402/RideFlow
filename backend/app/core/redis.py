@@ -295,6 +295,11 @@ def trip_location_pubsub_channel(trip_id: uuid.UUID) -> str:
     return f"trip:location:{trip_id}"
 
 
+def trip_chat_pubsub_channel(trip_id: uuid.UUID) -> str:
+    """Return canonical Redis Pub/Sub channel for a Trip's live chat stream."""
+    return f"trip:chat:{trip_id}"
+
+
 async def publish_trip_event(
     trip_id: uuid.UUID,
     payload: dict[str, Any],
@@ -314,6 +319,31 @@ async def publish_trip_event(
     except (RedisError, OSError, TypeError) as exc:
         logger.warning(
             "Redis Pub/Sub publish failed for trip_id=%s: %s",
+            trip_id,
+            exc,
+        )
+        return False
+
+
+async def publish_trip_chat_event(
+    trip_id: uuid.UUID,
+    payload: dict[str, Any],
+) -> bool:
+    """
+    Publish a persisted chat message or terminal `trip_status` event to `trip:chat:{trip_id}`.
+    Returns True if published, False if Redis is unavailable or publish failed.
+    """
+    client = await get_redis_client()
+    if client is None:
+        return False
+
+    channel = trip_chat_pubsub_channel(trip_id)
+    try:
+        await client.publish(channel, json.dumps(payload))
+        return True
+    except (RedisError, OSError, TypeError) as exc:
+        logger.warning(
+            "Redis Pub/Sub chat publish failed for trip_id=%s: %s",
             trip_id,
             exc,
         )
