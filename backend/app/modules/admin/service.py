@@ -66,6 +66,7 @@ from app.modules.drivers.models import (
     DriverOnboardingStatus,
     DriverProfile,
 )
+from app.modules.drivers.sessions import sync_availability_session_in_tx
 from app.modules.rides.models import RideRequestStatus, RideType
 from app.modules.trips.models import TripStatus
 from app.modules.users.models import PassengerProfile, User, UserRole
@@ -397,6 +398,7 @@ class AdminService:
                 )
 
             prev_status = profile.approval_status.value
+            previous_availability = profile.availability_status
             forced_offline = (
                 profile.availability_status == DriverAvailabilityStatus.ONLINE
             )
@@ -404,6 +406,14 @@ class AdminService:
             profile.rejection_reason = payload.reason
             profile.suspension_reason = None
             profile.availability_status = DriverAvailabilityStatus.OFFLINE
+            await sync_availability_session_in_tx(
+                self.session,
+                driver_profile=profile,
+                previous_status=previous_availability,
+                new_status=DriverAvailabilityStatus.OFFLINE,
+                at=now,
+                end_reason="admin_driver_rejected",
+            )
             profile.reviewed_at = now
             profile.reviewed_by_admin_id = admin_user.id
 
@@ -451,12 +461,21 @@ class AdminService:
                 )
 
             prev_status = profile.approval_status.value
+            previous_availability = profile.availability_status
             forced_offline = (
                 profile.availability_status == DriverAvailabilityStatus.ONLINE
             )
             profile.approval_status = DriverApprovalStatus.SUSPENDED
             profile.suspension_reason = payload.reason
             profile.availability_status = DriverAvailabilityStatus.OFFLINE
+            await sync_availability_session_in_tx(
+                self.session,
+                driver_profile=profile,
+                previous_status=previous_availability,
+                new_status=DriverAvailabilityStatus.OFFLINE,
+                at=now,
+                end_reason="admin_driver_suspended",
+            )
             profile.reviewed_at = now
             profile.reviewed_by_admin_id = admin_user.id
 
@@ -511,9 +530,18 @@ class AdminService:
             self._validate_driver_compliance(profile)
 
             prev_status = profile.approval_status.value
+            previous_availability = profile.availability_status
             profile.approval_status = DriverApprovalStatus.APPROVED
             profile.suspension_reason = None
             profile.availability_status = DriverAvailabilityStatus.OFFLINE
+            await sync_availability_session_in_tx(
+                self.session,
+                driver_profile=profile,
+                previous_status=previous_availability,
+                new_status=DriverAvailabilityStatus.OFFLINE,
+                at=now,
+                end_reason="admin_driver_reinstated",
+            )
             profile.reviewed_at = now
             profile.reviewed_by_admin_id = admin_user.id
 
@@ -694,6 +722,14 @@ class AdminService:
                 and driver_profile.availability_status == DriverAvailabilityStatus.ONLINE
             ):
                 driver_profile.availability_status = DriverAvailabilityStatus.OFFLINE
+                await sync_availability_session_in_tx(
+                    self.session,
+                    driver_profile=driver_profile,
+                    previous_status=DriverAvailabilityStatus.ONLINE,
+                    new_status=DriverAvailabilityStatus.OFFLINE,
+                    at=now,
+                    end_reason="admin_vehicle_rejected",
+                )
                 forced_offline = True
 
             await self.session.flush()
@@ -761,6 +797,14 @@ class AdminService:
                 and driver_profile.availability_status == DriverAvailabilityStatus.ONLINE
             ):
                 driver_profile.availability_status = DriverAvailabilityStatus.OFFLINE
+                await sync_availability_session_in_tx(
+                    self.session,
+                    driver_profile=driver_profile,
+                    previous_status=DriverAvailabilityStatus.ONLINE,
+                    new_status=DriverAvailabilityStatus.OFFLINE,
+                    at=now,
+                    end_reason="admin_vehicle_suspended",
+                )
                 forced_offline = True
 
             await self.session.flush()

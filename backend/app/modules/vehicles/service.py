@@ -12,6 +12,7 @@ Implements:
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import logging
 import uuid
 
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.drivers.models import DriverAvailabilityStatus, DriverProfile
 from app.modules.drivers.repository import DriverRepository
+from app.modules.drivers.sessions import sync_availability_session_in_tx
 from app.modules.users.models import User, UserRole
 from app.modules.vehicles.models import (
     Vehicle,
@@ -319,6 +321,14 @@ class VehicleService:
                         driver_profile.availability_status = (
                             DriverAvailabilityStatus.OFFLINE
                         )
+                        await sync_availability_session_in_tx(
+                            self.session,
+                            driver_profile=driver_profile,
+                            previous_status=DriverAvailabilityStatus.ONLINE,
+                            new_status=DriverAvailabilityStatus.OFFLINE,
+                            at=datetime.now(timezone.utc),
+                            end_reason="vehicle_compliance_updated",
+                        )
                 elif (
                     updates
                     and vehicle.verification_status
@@ -396,6 +406,14 @@ class VehicleService:
                 and target.verification_status != VehicleVerificationStatus.VERIFIED
             ):
                 driver_profile.availability_status = DriverAvailabilityStatus.OFFLINE
+                await sync_availability_session_in_tx(
+                    self.session,
+                    driver_profile=driver_profile,
+                    previous_status=DriverAvailabilityStatus.ONLINE,
+                    new_status=DriverAvailabilityStatus.OFFLINE,
+                    at=datetime.now(timezone.utc),
+                    end_reason="unverified_primary_vehicle",
+                )
                 await self.session.flush()
 
             await self.session.refresh(target)
@@ -450,6 +468,14 @@ class VehicleService:
                 == DriverAvailabilityStatus.ONLINE
             ):
                 driver_profile.availability_status = DriverAvailabilityStatus.OFFLINE
+                await sync_availability_session_in_tx(
+                    self.session,
+                    driver_profile=driver_profile,
+                    previous_status=DriverAvailabilityStatus.ONLINE,
+                    new_status=DriverAvailabilityStatus.OFFLINE,
+                    at=datetime.now(timezone.utc),
+                    end_reason="primary_vehicle_deactivated",
+                )
 
             await self.session.flush()
             await self.session.refresh(vehicle)
