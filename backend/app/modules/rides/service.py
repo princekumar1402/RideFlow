@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.modules.dispatch.repository import DispatchRepository
 from app.modules.fares.repository import FareRepository
-from app.modules.rides.models import RideRequestStatus
+from app.modules.rides.models import RideRequestStatus, RideType
 from app.modules.rides.repository import RideRepository
 from app.modules.rides.schemas import (
     RideActiveRead,
@@ -289,11 +289,34 @@ class RideService:
         user: User,
         *,
         status_filter: RideRequestStatus | None = None,
+        q: str | None = None,
+        ride_type: RideType | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 20,
         offset: int = 0,
     ) -> RideRequestListResponse:
-        """Lazily expire stale requests, then return paginated rides owned by user."""
+        """Lazily expire stale requests, then return filtered paginated rides owned by user."""
         self._ensure_active_passenger(user)
+        norm_from = (
+            created_from.replace(tzinfo=timezone.utc)
+            if created_from is not None and created_from.tzinfo is None
+            else created_from
+        )
+        norm_to = (
+            created_to.replace(tzinfo=timezone.utc)
+            if created_to is not None and created_to.tzinfo is None
+            else created_to
+        )
+        if norm_from is not None and norm_to is not None and norm_from > norm_to:
+            raise RideDistanceValidationError(
+                "created_from must be less than or equal to created_to."
+            )
+
+        norm_q = q.strip() if q is not None else None
+        if norm_q == "":
+            norm_q = None
+
         now = datetime.now(timezone.utc)
 
         async with self._transaction():
@@ -302,6 +325,10 @@ class RideService:
             items, total = await self.repo.list_by_passenger(
                 user.id,
                 status=status_filter,
+                q=norm_q,
+                ride_type=ride_type,
+                created_from=norm_from,
+                created_to=norm_to,
                 limit=limit,
                 offset=offset,
             )
