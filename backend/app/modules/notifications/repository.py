@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.modules.notifications.auth_email import AUTH_EMAIL_EVENT_TYPES
 from app.modules.notifications.models import (
     Notification,
     NotificationCategory,
@@ -140,6 +141,7 @@ class NotificationRepository:
         stmt = select(func.count(Notification.id)).where(
             Notification.recipient_user_id == recipient_user_id,
             Notification.read_at.is_(None),
+            Notification.event_type.notin_(AUTH_EMAIL_EVENT_TYPES),
         )
         result = await self.session.execute(stmt)
         return int(result.scalar_one())
@@ -154,7 +156,10 @@ class NotificationRepository:
         offset: int = 0,
     ) -> tuple[list[Notification], int, int]:
         """Return `(items, total, unread_count)` strictly scoped to `recipient_user_id`."""
-        filters = [Notification.recipient_user_id == recipient_user_id]
+        filters = [
+            Notification.recipient_user_id == recipient_user_id,
+            Notification.event_type.notin_(AUTH_EMAIL_EVENT_TYPES),
+        ]
         if unread_only:
             filters.append(Notification.read_at.is_(None))
         if category is not None:
@@ -189,6 +194,7 @@ class NotificationRepository:
             .where(
                 Notification.id == notification_id,
                 Notification.recipient_user_id == recipient_user_id,
+                Notification.event_type.notin_(AUTH_EMAIL_EVENT_TYPES),
             )
             .with_for_update()
             .execution_options(populate_existing=True)
@@ -219,6 +225,7 @@ class NotificationRepository:
         base_filters = [
             Notification.recipient_user_id == recipient_user_id,
             Notification.read_at.is_(None),
+            Notification.event_type.notin_(AUTH_EMAIL_EVENT_TYPES),
         ]
         if category is not None:
             base_filters.append(Notification.category == category)

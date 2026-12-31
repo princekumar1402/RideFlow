@@ -11,10 +11,8 @@ import argparse
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-import json
 import logging
 import random
-import signal
 from typing import Any, Awaitable, Callable
 import uuid
 
@@ -29,6 +27,11 @@ from app.database.session import async_session_factory, close_db_connection
 from app.modules.notifications.models import (
     NotificationOutboxEvent,
     NotificationOutboxStatus,
+)
+from app.modules.notifications.worker_runtime import (
+    configure_worker_logging,
+    install_signal_handlers,
+    run_worker_loop,
 )
 
 logger = logging.getLogger(__name__)
@@ -308,47 +311,30 @@ async def _run_relay_cli(
     poll_interval: float,
     dry_run: bool,
 ) -> int:
+    configure_worker_logging()
     stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-
-    def _handle_signal(*_args: object) -> None:
-        loop.call_soon_threadsafe(stop_event.set)
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except (NotImplementedError, RuntimeError, ValueError):
-            try:
-                signal.signal(sig, _handle_signal)
-            except (ValueError, OSError):
-                pass
+    install_signal_handlers(stop_event)
 
     register_all_models()
-    await init_redis()
     relay = NotificationOutboxRelay()
     try:
-        while not stop_event.is_set():
-            report = await relay.run_once(batch_size=batch_size, dry_run=dry_run)
-            print(
-                json.dumps(
-                    {
-                        "eligible_found": report.eligible_found,
-                        "claimed": report.claimed,
-                        "published": report.published,
-                        "failed_retry_scheduled": report.failed_retry_scheduled,
-                        "dead_lettered": report.dead_lettered,
-                        "stale_lease_aborted": report.stale_lease_aborted,
-                        "dry_run": report.dry_run,
-                    }
-                )
-            )
-            if once:
-                break
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-            except asyncio.TimeoutError:
-                continue
-        return 0
+        await init_redis()
+        return await run_worker_loop(
+            worker_name="NotificationOutboxRelay",
+            run_once_fn=lambda: relay.run_once(batch_size=batch_size, dry_run=dry_run),
+            format_report_fn=lambda report: {
+                "eligible_found": report.eligible_found,
+                "claimed": report.claimed,
+                "published": report.published,
+                "failed_retry_scheduled": report.failed_retry_scheduled,
+                "dead_lettered": report.dead_lettered,
+                "stale_lease_aborted": report.stale_lease_aborted,
+                "dry_run": report.dry_run,
+            },
+            once=once,
+            poll_interval=poll_interval,
+            stop_event=stop_event,
+        )
     finally:
         await close_redis()
         await close_db_connection()
@@ -359,7 +345,13 @@ def relay_cli_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="RideFlow WebSocket Notification Outbox Relay"
     )
-    parser.add_argument("--once", action="store_true", help="Run a single batch and exit")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--once", action="store_true", help="Run a single batch and exit"
+    )
+    mode_group.add_argument(
+        "--loop", action="store_true", help="Run continuously in polling loop (default)"
+    )
     parser.add_argument(
         "--batch-size",
         type=int,

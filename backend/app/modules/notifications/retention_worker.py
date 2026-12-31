@@ -18,9 +18,7 @@ import argparse
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-import json
 import logging
-import signal
 import uuid
 
 from sqlalchemy import delete, exists, func, or_, select, text
@@ -37,6 +35,11 @@ from app.modules.notifications.models import (
     NotificationDeliveryStatus,
     NotificationOutboxEvent,
     NotificationOutboxStatus,
+)
+from app.modules.notifications.worker_runtime import (
+    configure_worker_logging,
+    install_signal_handlers,
+    run_worker_loop,
 )
 
 logger = logging.getLogger(__name__)
@@ -341,49 +344,32 @@ async def _run_retention_cli(
     poll_interval: float,
     dry_run: bool,
 ) -> int:
+    configure_worker_logging()
     stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-
-    def _handle_signal(*_args: object) -> None:
-        loop.call_soon_threadsafe(stop_event.set)
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except (NotImplementedError, RuntimeError, ValueError):
-            try:
-                signal.signal(sig, _handle_signal)
-            except (ValueError, OSError):
-                pass
+    install_signal_handlers(stop_event)
 
     register_all_models()
     worker = NotificationRetentionWorker()
     try:
-        while not stop_event.is_set():
-            report = await worker.run_once(batch_size=batch_size, dry_run=dry_run)
-            print(
-                json.dumps(
-                    {
-                        "attempts_purged": report.attempts_purged,
-                        "financial_archived": report.financial_archived,
-                        "standard_notifications_purged": report.standard_notifications_purged,
-                        "standard_deliveries_purged": report.standard_deliveries_purged,
-                        "trip_chat_messages_purged": report.trip_chat_messages_purged,
-                        "attempts_eligible": report.attempts_eligible,
-                        "financial_archive_eligible": report.financial_archive_eligible,
-                        "standard_eligible": report.standard_eligible,
-                        "trip_chat_eligible": report.trip_chat_eligible,
-                        "dry_run": report.dry_run,
-                    }
-                )
-            )
-            if once:
-                break
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-            except asyncio.TimeoutError:
-                continue
-        return 0
+        return await run_worker_loop(
+            worker_name="NotificationRetentionWorker",
+            run_once_fn=lambda: worker.run_once(batch_size=batch_size, dry_run=dry_run),
+            format_report_fn=lambda report: {
+                "attempts_purged": report.attempts_purged,
+                "financial_archived": report.financial_archived,
+                "standard_notifications_purged": report.standard_notifications_purged,
+                "standard_deliveries_purged": report.standard_deliveries_purged,
+                "trip_chat_messages_purged": report.trip_chat_messages_purged,
+                "attempts_eligible": report.attempts_eligible,
+                "financial_archive_eligible": report.financial_archive_eligible,
+                "standard_eligible": report.standard_eligible,
+                "trip_chat_eligible": report.trip_chat_eligible,
+                "dry_run": report.dry_run,
+            },
+            once=once,
+            poll_interval=poll_interval,
+            stop_event=stop_event,
+        )
     finally:
         await close_db_connection()
 
@@ -393,7 +379,13 @@ def retention_cli_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="RideFlow Outbox-Aware Notification Retention Purge Worker"
     )
-    parser.add_argument("--once", action="store_true", help="Run a single batch and exit")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--once", action="store_true", help="Run a single batch and exit"
+    )
+    mode_group.add_argument(
+        "--loop", action="store_true", help="Run continuously in polling loop (default)"
+    )
     parser.add_argument(
         "--batch-size",
         type=int,

@@ -8,6 +8,7 @@ Provides:
 - Standard security exception hierarchy.
 """
 
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
@@ -18,6 +19,7 @@ import uuid
 import argon2
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 import jwt
 from jwt.exceptions import ExpiredSignatureError, InvalidIssuerError, PyJWTError
 
@@ -265,3 +267,27 @@ def generate_refresh_token() -> tuple[str, str]:
     raw_token = secrets.token_urlsafe(48)
     token_hash = hash_token(raw_token)
     return raw_token, token_hash
+
+
+# ---------------------------------------------------------------------------
+# Ephemeral Auth Delivery Token Encryption (M19.3)
+# ---------------------------------------------------------------------------
+def _build_auth_delivery_fernet() -> Fernet:
+    key_material = hashlib.sha256(
+        f"rideflow-auth-email-delivery-v1:{settings.SECRET_KEY}".encode("utf-8")
+    ).digest()
+    return Fernet(base64.urlsafe_b64encode(key_material))
+
+
+def encrypt_auth_delivery_token(raw_token: str) -> str:
+    """Encrypt a raw auth action token for ephemeral worker email delivery."""
+    if not isinstance(raw_token, str) or not raw_token:
+        raise TypeError("Token must be a non-empty string")
+    return _build_auth_delivery_fernet().encrypt(raw_token.encode("utf-8")).decode("ascii")
+
+
+def decrypt_auth_delivery_token(ciphertext: str) -> str:
+    """Decrypt an ephemeral auth action delivery token; raises InvalidToken if invalid."""
+    if not isinstance(ciphertext, str) or not ciphertext:
+        raise InvalidToken("Empty delivery token ciphertext")
+    return _build_auth_delivery_fernet().decrypt(ciphertext.encode("ascii")).decode("utf-8")

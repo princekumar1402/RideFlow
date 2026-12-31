@@ -182,13 +182,17 @@ async def test_forgot_and_reset_password_lifecycle_anti_enumeration_and_invalida
         assert first_token not in caplog.text
         assert second_token not in caplog.text
         async with async_session_factory() as session:
-            notif_cnt = (
-                await session.execute(
-                    select(func.count(Notification.id)).where(
-                        Notification.recipient_user_id == user_id
+            notifs = list(
+                (
+                    await session.execute(
+                        select(Notification).where(
+                            Notification.recipient_user_id == user_id
+                        )
                     )
                 )
-            ).scalar_one()
+                .scalars()
+                .all()
+            )
             outbox_cnt = (
                 await session.execute(
                     select(func.count(NotificationOutboxEvent.id)).where(
@@ -196,7 +200,11 @@ async def test_forgot_and_reset_password_lifecycle_anti_enumeration_and_invalida
                     )
                 )
             ).scalar_one()
-            assert notif_cnt == 0
+            for notif in notifs:
+                assert first_token not in notif.body
+                assert second_token not in notif.body
+                assert first_token not in str(notif.data)
+                assert second_token not in str(notif.data)
             assert outbox_cnt == 0
     finally:
         app.dependency_overrides.pop(get_auth_email_provider, None)

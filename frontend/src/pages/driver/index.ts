@@ -2,6 +2,7 @@ export { DriverActiveTripPage } from "@/pages/driver/DriverActiveTripPage";
 export { DriverDashboardPage } from "@/pages/driver/DriverDashboardPage";
 export { DriverEarningsPage } from "@/pages/driver/DriverEarningsPage";
 export { DriverHomePage } from "@/pages/driver/DriverHomePage";
+export { DriverNotificationsPage } from "@/pages/driver/DriverNotificationsPage";
 export { DriverOnboardingPage } from "@/pages/driver/DriverOnboardingPage";
 export { DriverPayoutsPage } from "@/pages/driver/DriverPayoutsPage";
 export { DriverProfilePage } from "@/pages/driver/DriverProfilePage";

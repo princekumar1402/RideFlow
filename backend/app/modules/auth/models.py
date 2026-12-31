@@ -12,7 +12,7 @@ import enum
 from typing import TYPE_CHECKING
 import uuid
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, String
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -165,6 +165,12 @@ class AuthActionToken(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
         default=None,
         comment="UTC timestamp when token was consumed; NULL means unused",
+    )
+    encrypted_delivery_token: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        default=None,
+        comment="Fernet-encrypted raw token cleared after email delivery or consumption",
     )
 
     user: Mapped["User"] = relationship(

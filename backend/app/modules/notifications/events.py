@@ -8,6 +8,7 @@ use consistent event types, categories, templates, and deterministic
 idempotency keys inside their originating PostgreSQL transactions.
 """
 
+from datetime import datetime
 from typing import Any
 import uuid
 
@@ -342,4 +343,108 @@ async def emit_admin_alert_in_tx(
         context=context,
         source_entity_type=source_entity_type,
         source_entity_id=source_entity_id,
+    )
+
+
+async def emit_driver_kyc_decision_in_tx(
+    session: AsyncSession,
+    *,
+    driver_user_id: uuid.UUID,
+    driver_profile_id: uuid.UUID,
+    event_type: str,
+    status: str,
+    occurred_at: datetime,
+    feedback: str | None = None,
+) -> None:
+    ctx: dict[str, Any] = {
+        "driver_profile_id": str(driver_profile_id),
+        "status": status,
+    }
+    if feedback:
+        ctx["feedback"] = feedback.strip()[:300]
+    await NotificationService(session).enqueue_in_tx(
+        recipient_user_id=driver_user_id,
+        recipient_role=UserRole.DRIVER,
+        event_type=event_type,
+        idempotency_key=f"{event_type}:{driver_profile_id}:{occurred_at.isoformat()}",
+        context=ctx,
+        source_entity_type="driver_profile",
+        source_entity_id=str(driver_profile_id),
+    )
+
+
+async def emit_kyc_document_decision_in_tx(
+    session: AsyncSession,
+    *,
+    driver_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    document_category: str,
+    version: int,
+    event_type: str,
+    status: str,
+    feedback: str | None = None,
+) -> None:
+    doc_label = document_category.replace("_", " ").strip() or "document"
+    ctx: dict[str, Any] = {
+        "document_id": str(document_id),
+        "document_category": document_category,
+        "document_type": doc_label,
+        "status": status,
+    }
+    if feedback:
+        ctx["feedback"] = feedback.strip()[:300]
+    await NotificationService(session).enqueue_in_tx(
+        recipient_user_id=driver_user_id,
+        recipient_role=UserRole.DRIVER,
+        event_type=event_type,
+        idempotency_key=f"{event_type}:{document_id}:v{version}",
+        context=ctx,
+        source_entity_type="kyc_document",
+        source_entity_id=str(document_id),
+    )
+
+
+async def emit_vehicle_governance_in_tx(
+    session: AsyncSession,
+    *,
+    driver_user_id: uuid.UUID,
+    vehicle_id: uuid.UUID,
+    event_type: str,
+    status: str,
+    occurred_at: datetime,
+    feedback: str | None = None,
+) -> None:
+    ctx: dict[str, Any] = {
+        "vehicle_id": str(vehicle_id),
+        "status": status,
+    }
+    if feedback:
+        ctx["feedback"] = feedback.strip()[:300]
+    await NotificationService(session).enqueue_in_tx(
+        recipient_user_id=driver_user_id,
+        recipient_role=UserRole.DRIVER,
+        event_type=event_type,
+        idempotency_key=f"{event_type}:{vehicle_id}:{occurred_at.isoformat()}",
+        context=ctx,
+        source_entity_type="vehicle",
+        source_entity_id=str(vehicle_id),
+    )
+
+
+async def emit_passenger_account_governance_in_tx(
+    session: AsyncSession,
+    *,
+    passenger_user_id: uuid.UUID,
+    event_type: str,
+    status: str,
+    occurred_at: datetime,
+) -> None:
+    await NotificationService(session).enqueue_in_tx(
+        recipient_user_id=passenger_user_id,
+        recipient_role=UserRole.PASSENGER,
+        event_type=event_type,
+        idempotency_key=f"{event_type}:{passenger_user_id}:{occurred_at.isoformat()}",
+        context={"status": status},
+        source_entity_type="user",
+        source_entity_id=str(passenger_user_id),
     )

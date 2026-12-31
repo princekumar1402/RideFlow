@@ -20,8 +20,11 @@ import type {
   WsConnectionStatus,
 } from "@/types/passenger";
 
+type NotificationRecipientRole = NotificationRead["recipient_role"];
+
 export interface UseNotificationWsOptions {
   userId?: string;
+  recipientRole?: NotificationRecipientRole;
   enabled?: boolean;
   baseDelayMs?: number;
   maxDelayMs?: number;
@@ -44,11 +47,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function toNotificationReadFromFrame(
   frame: Extract<NotificationWsFrame, { type: "notification" }>,
   userId: string,
+  recipientRole: NotificationRecipientRole,
 ): NotificationRead {
   return {
     id: frame.notification_id,
     recipient_user_id: userId,
-    recipient_role: "passenger",
+    recipient_role: recipientRole,
     event_type: frame.event_type,
     category: frame.category as NotificationCategory,
     priority: frame.priority as NotificationPriority,
@@ -68,6 +72,7 @@ function toNotificationReadFromFrame(
 
 export function useNotificationWs({
   userId,
+  recipientRole = "passenger",
   enabled = true,
   baseDelayMs = WS_BASE_RECONNECT_DELAY_MS,
   maxDelayMs = WS_MAX_RECONNECT_DELAY_MS,
@@ -87,9 +92,16 @@ export function useNotificationWs({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const generationRef = useRef(0);
   const reconnectAttemptsRef = useRef(0);
+  const wasDisconnectedRef = useRef(false);
+  const lastSessionRef = useRef<{ userId?: string; enabled: boolean }>({
+    userId,
+    enabled,
+  });
   const seenIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const activeUserIdRef = useRef<string | undefined>(userId);
+  const activeRoleRef = useRef<NotificationRecipientRole>(recipientRole);
+  activeRoleRef.current = recipientRole;
   const createWebSocketRef = useRef(createWebSocket);
   createWebSocketRef.current = createWebSocket;
 
@@ -119,6 +131,9 @@ export function useNotificationWs({
   }, []);
 
   const reconnectNow = useCallback(() => {
+    if (reconnectAttemptsRef.current > 0 || socketRef.current === null) {
+      wasDisconnectedRef.current = true;
+    }
     reconnectAttemptsRef.current = 0;
     setReconnectAttempt(0);
     setLastError(null);
@@ -143,6 +158,13 @@ export function useNotificationWs({
     closeActiveSocket(1000, "Session changed");
     seenIdsRef.current.clear();
     reconnectAttemptsRef.current = 0;
+    if (
+      lastSessionRef.current.userId !== userId ||
+      lastSessionRef.current.enabled !== enabled
+    ) {
+      wasDisconnectedRef.current = false;
+      lastSessionRef.current = { userId, enabled };
+    }
     setReconnectAttempt(0);
     setLastError(null);
     setRealtimeAvailable(true);
@@ -162,6 +184,7 @@ export function useNotificationWs({
       if (!mountedRef.current || generationRef.current !== currentGen) {
         return;
       }
+      wasDisconnectedRef.current = true;
       const nextAttempt = reconnectAttemptsRef.current + 1;
       if (nextAttempt > maxReconnectAttempts) {
         setRealtimeAvailable(false);
@@ -222,11 +245,21 @@ export function useNotificationWs({
           ) {
             return;
           }
+          const recoveringFromDisconnect = wasDisconnectedRef.current;
+          wasDisconnectedRef.current = false;
           reconnectAttemptsRef.current = 0;
           setReconnectAttempt(0);
           setLastError(null);
           setRealtimeAvailable(true);
           setConnectionStatus("connected");
+          if (recoveringFromDisconnect) {
+            void queryClient.invalidateQueries({
+              queryKey: [...passengerQueryKeys.all, "notifications", "list"],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: passengerQueryKeys.unreadCount(),
+            });
+          }
         };
 
         ws.onmessage = (event: MessageEvent) => {
@@ -288,35 +321,61 @@ export function useNotificationWs({
             }
             seenIdsRef.current.add(frame.notification_id);
 
-            const incoming = toNotificationReadFromFrame(frame, userId);
+            const incoming = toNotificationReadFromFrame(
+              frame,
+              userId,
+              activeRoleRef.current,
+            );
             let addedToUnreadCache = false;
 
-            queryClient.setQueriesData<NotificationPage>(
-              { queryKey: [...passengerQueryKeys.all, "notifications", "list"] },
-              (old) => {
-                if (!old || !Array.isArray(old.items)) {
-                  return old;
-                }
-                const alreadyInPage = old.items.some((item) => item.id === incoming.id);
-                if (alreadyInPage) {
-                  return old;
-                }
-                addedToUnreadCache = true;
-                if (old.offset > 0) {
-                  return {
-                    ...old,
-                    total: old.total + 1,
-                    unread_count: old.unread_count + 1,
-                  };
-                }
-                return {
+            const listEntries = queryClient.getQueriesData<NotificationPage>({
+              queryKey: [...passengerQueryKeys.all, "notifications", "list"],
+            });
+
+            for (const [queryKey, old] of listEntries) {
+              if (!old || !Array.isArray(old.items)) {
+                continue;
+              }
+              const rawParams = Array.isArray(queryKey) ? queryKey[3] : undefined;
+              const filterParams = isRecord(rawParams) ? rawParams : undefined;
+              const categoryFilter =
+                typeof filterParams?.category === "string"
+                  ? filterParams.category
+                  : undefined;
+              const unreadOnlyFilter = filterParams?.unread_only === true;
+
+              if (categoryFilter && categoryFilter !== incoming.category) {
+                queryClient.setQueryData<NotificationPage>(queryKey, {
+                  ...old,
+                  unread_count: old.unread_count + 1,
+                });
+                continue;
+              }
+
+              if (unreadOnlyFilter && incoming.read_at !== null) {
+                continue;
+              }
+
+              const alreadyInPage = old.items.some((item) => item.id === incoming.id);
+              if (alreadyInPage) {
+                continue;
+              }
+              addedToUnreadCache = true;
+              if (old.offset > 0) {
+                queryClient.setQueryData<NotificationPage>(queryKey, {
                   ...old,
                   total: old.total + 1,
                   unread_count: old.unread_count + 1,
-                  items: [incoming, ...old.items].slice(0, old.limit || 20),
-                };
-              },
-            );
+                });
+                continue;
+              }
+              queryClient.setQueryData<NotificationPage>(queryKey, {
+                ...old,
+                total: old.total + 1,
+                unread_count: old.unread_count + 1,
+                items: [incoming, ...old.items].slice(0, old.limit || 20),
+              });
+            }
 
             queryClient.setQueryData<UnreadCountResponse>(
               passengerQueryKeys.unreadCount(),
@@ -392,10 +451,25 @@ export function useNotificationWs({
       }
     };
 
+    const handleOnline = () => {
+      if (!mountedRef.current || generationRef.current !== currentGen) {
+        return;
+      }
+      if (socketRef.current === null) {
+        reconnectNow();
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleOnline);
+    }
+
     void connect();
 
     return () => {
       generationRef.current += 1;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOnline);
+      }
       clearReconnectTimer();
       closeActiveSocket(1000, "Effect cleanup");
     };
@@ -408,6 +482,8 @@ export function useNotificationWs({
     maxDelayMs,
     maxReconnectAttempts,
     queryClient,
+    reconnectNow,
+    recipientRole,
     userId,
   ]);
 

@@ -22,6 +22,7 @@ import {
   DriverActiveTripPage,
   DriverDashboardPage,
   DriverEarningsPage,
+  DriverNotificationsPage,
   DriverOnboardingPage,
   DriverPayoutsPage,
   DriverProfilePage,
@@ -283,6 +284,10 @@ export const appRoutes: RouteObject[] = [
           {
             path: "payouts",
             element: <DriverPayoutsPage />,
+          },
+          {
+            path: "notifications",
+            element: <DriverNotificationsPage />,
           },
           {
             path: "*",

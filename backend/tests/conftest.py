@@ -85,6 +85,19 @@ def _cleanup_notification_deliveries_before_user_delete(
             f"Refusing destructive test teardown on non-test database '{conn.engine.url.database}'."
         )
     where_clause = m.group(1)
+    cleanup_attempts_sql = (
+        "DELETE FROM notification_delivery_attempts "
+        "WHERE notification_id IN ("
+        "SELECT n.id FROM notifications n "
+        "JOIN users ON users.id = n.recipient_user_id "
+        f"WHERE {where_clause}"
+        ")"
+    )
+    cursor.execute("ALTER TABLE notification_delivery_attempts DISABLE TRIGGER ALL")
+    try:
+        cursor.execute(cleanup_attempts_sql, parameters)
+    finally:
+        cursor.execute("ALTER TABLE notification_delivery_attempts ENABLE TRIGGER ALL")
     cleanup_sql = (
         "DELETE FROM notification_deliveries "
         "WHERE notification_id IN ("

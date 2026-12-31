@@ -14,7 +14,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { useDriverProfileQuery, useDriverVehiclesQuery } from "@/hooks/driver";
@@ -47,6 +47,9 @@ function getDriverBreadcrumbLabel(pathname: string): string {
   if (pathname === "/driver/payouts" || pathname.startsWith("/driver/payouts/")) {
     return "Payouts & Methods";
   }
+  if (pathname.startsWith("/driver/notifications")) {
+    return "Notifications";
+  }
   if (pathname === "/driver/trips") {
     return "Trip History";
   }
@@ -77,6 +80,7 @@ export function DriverLayout() {
 
   const notificationWs = useNotificationWs({
     userId: user?.id,
+    recipientRole: user?.role ?? "driver",
     enabled: Boolean(user),
   });
   const unreadPollInterval: number | false =
@@ -113,7 +117,7 @@ export function DriverLayout() {
     { label: "Trip History", to: "/driver/trips", icon: Navigation },
     { label: "Earnings", to: "/driver/earnings", icon: ReceiptText },
     { label: "Payouts", to: "/driver/payouts", icon: CreditCard },
-    { label: "Notifications", icon: Bell },
+    { label: "Notifications", to: "/driver/notifications", icon: Bell },
     { label: "Profile", to: "/driver/profile", icon: User },
   ];
 
@@ -266,9 +270,10 @@ export function DriverLayout() {
           </div>
 
           <div className="flex items-center gap-gutter-md">
-            <div
+            <Link
+              to="/driver/notifications"
               aria-label={`Notifications (${unreadCount} unread)`}
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded border border-border bg-surface text-secondary-text"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded border border-border bg-surface text-secondary-text transition-colors duration-state hover:bg-surface-subtle hover:text-foreground"
             >
               <Bell className="h-5 w-5" aria-hidden="true" />
               {unreadCount > 0 ? (
@@ -276,7 +281,7 @@ export function DriverLayout() {
                   {unreadCount}
                 </span>
               ) : null}
-            </div>
+            </Link>
 
             <div className="flex items-center gap-2.5 border-l border-border pl-gutter-sm">
               <span
