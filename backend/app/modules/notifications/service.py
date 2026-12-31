@@ -70,6 +70,7 @@ class EnqueueResult:
     recipient_user_id: uuid.UUID
     event_type: str
     outbox_event_id: uuid.UUID | None = None
+    email_delivery_id: uuid.UUID | None = None
     channels_queued: list[NotificationChannel] = field(default_factory=list)
 
 
@@ -100,6 +101,7 @@ class NotificationService:
         context: dict[str, Any] | None = None,
         source_entity_type: str | None = None,
         source_entity_id: str | None = None,
+        email_only: bool = False,
     ) -> EnqueueResult:
         """
         Atomically insert `Notification`, `NotificationDelivery` rows (`in_app` and
@@ -142,16 +144,19 @@ class NotificationService:
             )
 
         pg_now = await self.repo.get_db_now()
-        deliveries: list[NotificationDelivery] = [
-            NotificationDelivery(
-                notification_id=inserted_id,
-                channel=NotificationChannel.IN_APP,
-                status=NotificationDeliveryStatus.SENT,
-                max_attempts=1,
-                sent_at=pg_now,
+        deliveries: list[NotificationDelivery] = []
+        queued_channels: list[NotificationChannel] = []
+        if not email_only:
+            deliveries.append(
+                NotificationDelivery(
+                    notification_id=inserted_id,
+                    channel=NotificationChannel.IN_APP,
+                    status=NotificationDeliveryStatus.SENT,
+                    max_attempts=1,
+                    sent_at=pg_now,
+                )
             )
-        ]
-        queued_channels: list[NotificationChannel] = [NotificationChannel.IN_APP]
+            queued_channels.append(NotificationChannel.IN_APP)
 
         # Determine email channel eligibility (mandatory_channels overrides user opt-out)
         email_mandatory = NotificationChannel.EMAIL in spec.mandatory_channels
@@ -163,17 +168,17 @@ class NotificationService:
             )
             email_enabled = pref.enabled if pref is not None else spec.default_email
 
+        email_delivery: NotificationDelivery | None = None
         if email_enabled:
-            deliveries.append(
-                NotificationDelivery(
-                    notification_id=inserted_id,
-                    channel=NotificationChannel.EMAIL,
-                    status=NotificationDeliveryStatus.PENDING,
-                    max_attempts=settings.NOTIFICATION_EMAIL_MAX_ATTEMPTS,
-                    next_retry_at=pg_now,
-                    provider_name=settings.NOTIFICATION_EMAIL_PROVIDER,
-                )
+            email_delivery = NotificationDelivery(
+                notification_id=inserted_id,
+                channel=NotificationChannel.EMAIL,
+                status=NotificationDeliveryStatus.PENDING,
+                max_attempts=settings.NOTIFICATION_EMAIL_MAX_ATTEMPTS,
+                next_retry_at=pg_now,
+                provider_name=settings.NOTIFICATION_EMAIL_PROVIDER,
             )
+            deliveries.append(email_delivery)
             queued_channels.append(NotificationChannel.EMAIL)
         elif spec.default_email or spec.is_mandatory:
             deliveries.append(
@@ -188,34 +193,38 @@ class NotificationService:
 
         await self.repo.create_deliveries(deliveries)
 
-        outbox_event = NotificationOutboxEvent(
-            notification_id=inserted_id,
-            recipient_user_id=recipient_user_id,
-            channel_name=f"user:notifications:{recipient_user_id}",
-            payload={
-                "version": "1.0",
-                "type": "notification",
-                "notification_id": str(inserted_id),
-                "event_type": spec.event_type,
-                "category": spec.category.value,
-                "priority": spec.priority.value,
-                "title": title,
-                "body": body,
-                "data": sanitized_data,
-                "created_at": pg_now.isoformat(),
-            },
-            status=NotificationOutboxStatus.PENDING,
-            max_attempts=settings.NOTIFICATION_WS_OUTBOX_MAX_ATTEMPTS,
-            next_retry_at=pg_now,
-        )
-        await self.repo.create_outbox_event(outbox_event)
+        outbox_event_id: uuid.UUID | None = None
+        if not email_only:
+            outbox_event = NotificationOutboxEvent(
+                notification_id=inserted_id,
+                recipient_user_id=recipient_user_id,
+                channel_name=f"user:notifications:{recipient_user_id}",
+                payload={
+                    "version": "1.0",
+                    "type": "notification",
+                    "notification_id": str(inserted_id),
+                    "event_type": spec.event_type,
+                    "category": spec.category.value,
+                    "priority": spec.priority.value,
+                    "title": title,
+                    "body": body,
+                    "data": sanitized_data,
+                    "created_at": pg_now.isoformat(),
+                },
+                status=NotificationOutboxStatus.PENDING,
+                max_attempts=settings.NOTIFICATION_WS_OUTBOX_MAX_ATTEMPTS,
+                next_retry_at=pg_now,
+            )
+            await self.repo.create_outbox_event(outbox_event)
+            outbox_event_id = outbox_event.id
 
         return EnqueueResult(
             notification_id=inserted_id,
             created=True,
             recipient_user_id=recipient_user_id,
             event_type=spec.event_type,
-            outbox_event_id=outbox_event.id,
+            outbox_event_id=outbox_event_id,
+            email_delivery_id=email_delivery.id if email_delivery is not None else None,
             channels_queued=queued_channels,
         )
 

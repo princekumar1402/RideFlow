@@ -84,6 +84,7 @@ export function PassengerLayout() {
 
   const notificationWs = useNotificationWs({
     userId: user?.id,
+    recipientRole: user?.role ?? "passenger",
     enabled: Boolean(user),
   });
   const unreadPollInterval: number | false =

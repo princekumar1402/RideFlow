@@ -114,12 +114,14 @@ class AuthActionTokenRepository:
         purpose: AuthTokenPurpose,
         token_hash: str,
         expires_at: datetime,
+        encrypted_delivery_token: str | None = None,
     ) -> AuthActionToken:
         token = AuthActionToken(
             user_id=user_id,
             purpose=purpose,
             token_hash=token_hash,
             expires_at=expires_at,
+            encrypted_delivery_token=encrypted_delivery_token,
         )
         self.session.add(token)
         await self.session.flush()
@@ -132,7 +134,7 @@ class AuthActionTokenRepository:
         *,
         used_at: datetime,
     ) -> int:
-        """Mark all prior unused tokens of `purpose` for `user_id` as consumed."""
+        """Mark all prior unused tokens of `purpose` for `user_id` as consumed and scrub ciphertext."""
         stmt = (
             update(AuthActionToken)
             .where(
@@ -140,10 +142,22 @@ class AuthActionTokenRepository:
                 AuthActionToken.purpose == purpose,
                 AuthActionToken.used_at.is_(None),
             )
-            .values(used_at=used_at)
+            .values(used_at=used_at, encrypted_delivery_token=None)
         )
         result = await self.session.execute(stmt)
         return result.rowcount or 0
+
+    async def clear_delivery_token(self, token_id: uuid.UUID) -> None:
+        """Scrub ephemeral encrypted delivery ciphertext once delivery completes or terminates."""
+        stmt = (
+            update(AuthActionToken)
+            .where(
+                AuthActionToken.id == token_id,
+                AuthActionToken.encrypted_delivery_token.is_not(None),
+            )
+            .values(encrypted_delivery_token=None)
+        )
+        await self.session.execute(stmt)
 
     async def get_by_hash_for_update(
         self, token_hash: str

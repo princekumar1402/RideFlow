@@ -18,18 +18,30 @@ import argparse
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-import json
 import logging
 import random
-import signal
 import uuid
 
-from sqlalchemy import func, or_, select
+from cryptography.fernet import InvalidToken
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, settings
+from app.core.security import decrypt_auth_delivery_token
 from app.database.registry import register_all_models
 from app.database.session import async_session_factory, close_db_connection
+from app.modules.auth.models import AuthActionToken, AuthTokenPurpose
+from app.modules.notifications.auth_email import (
+    AUTH_EMAIL_EVENT_TYPES,
+    AUTH_EMAIL_VERIFICATION_EVENT,
+    AUTH_PASSWORD_RESET_EVENT,
+    build_auth_email_request,
+)
+
+_AUTH_EVENT_TO_PURPOSE: dict[str, AuthTokenPurpose] = {
+    AUTH_EMAIL_VERIFICATION_EVENT: AuthTokenPurpose.EMAIL_VERIFICATION,
+    AUTH_PASSWORD_RESET_EVENT: AuthTokenPurpose.PASSWORD_RESET,
+}
 from app.modules.notifications.email_provider import (
     EmailProvider,
     EmailRequestValidationError,
@@ -37,6 +49,11 @@ from app.modules.notifications.email_provider import (
     EmailSendRequest,
     EmailSendResult,
     build_email_provider,
+)
+from app.modules.notifications.worker_runtime import (
+    configure_worker_logging,
+    install_signal_handlers,
+    run_worker_loop,
 )
 from app.modules.notifications.models import (
     Notification,
@@ -107,12 +124,36 @@ class EmailDeliveryWorker:
         self._explicit_provider = provider
         self._settings = settings_obj or settings
 
-    def _resolve_provider(self) -> EmailProvider | None:
-        if not self._settings.NOTIFICATION_EMAIL_DELIVERY_ENABLED:
+    def _resolve_provider(
+        self, *, bypass_kill_switch: bool = False
+    ) -> EmailProvider | None:
+        if not bypass_kill_switch and not self._settings.NOTIFICATION_EMAIL_DELIVERY_ENABLED:
             return None
         if self._explicit_provider is not None:
             return self._explicit_provider
         return build_email_provider(self._settings)
+
+    async def _scrub_auth_delivery_token(
+        self, session: AsyncSession, notification_id: uuid.UUID
+    ) -> None:
+        notif = await session.get(Notification, notification_id)
+        if (
+            notif is not None
+            and notif.source_entity_type == "auth_action_token"
+            and notif.source_entity_id
+        ):
+            try:
+                token_id = uuid.UUID(str(notif.source_entity_id))
+            except ValueError:
+                return
+            await session.execute(
+                update(AuthActionToken)
+                .where(
+                    AuthActionToken.id == token_id,
+                    AuthActionToken.encrypted_delivery_token.is_not(None),
+                )
+                .values(encrypted_delivery_token=None)
+            )
 
     async def run_once(
         self,
@@ -120,6 +161,8 @@ class EmailDeliveryWorker:
         batch_size: int | None = None,
         dry_run: bool = False,
         simulate_crash_after_send: bool = False,
+        delivery_id: uuid.UUID | None = None,
+        bypass_kill_switch: bool = False,
     ) -> EmailWorkerReport:
         """Execute one bounded claim -> send -> fenced-complete email cycle."""
         effective_batch = max(
@@ -128,7 +171,7 @@ class EmailDeliveryWorker:
         report = EmailWorkerReport(dry_run=dry_run)
 
         try:
-            provider = self._resolve_provider()
+            provider = self._resolve_provider(bypass_kill_switch=bypass_kill_switch)
         except EmailSafetyConfigurationError as exc:
             logger.error("Email worker blocked by safety configuration: %s", exc)
             provider = None
@@ -163,64 +206,69 @@ class EmailDeliveryWorker:
                 )
 
                 # 1A. Recover expired PROCESSING deliveries safely via attempt history
-                expired_stmt = (
-                    select(NotificationDelivery)
-                    .where(
-                        NotificationDelivery.channel == NotificationChannel.EMAIL,
-                        NotificationDelivery.status == NotificationDeliveryStatus.PROCESSING,
-                        NotificationDelivery.lease_expires_at <= pg_now,
-                    )
-                    .order_by(NotificationDelivery.created_at.asc())
-                    .limit(effective_batch)
-                    .with_for_update(skip_locked=True)
-                )
-                expired_rows = list((await session.execute(expired_stmt)).scalars().all())
                 reclaimable_ids: list[uuid.UUID] = []
+                if delivery_id is None:
+                    expired_stmt = (
+                        select(NotificationDelivery)
+                        .where(
+                            NotificationDelivery.channel == NotificationChannel.EMAIL,
+                            NotificationDelivery.status == NotificationDeliveryStatus.PROCESSING,
+                            NotificationDelivery.lease_expires_at <= pg_now,
+                        )
+                        .order_by(NotificationDelivery.created_at.asc())
+                        .limit(effective_batch)
+                        .with_for_update(skip_locked=True)
+                    )
+                    expired_rows = list((await session.execute(expired_stmt)).scalars().all())
 
-                for ex_row in expired_rows:
-                    attempts = list(
-                        (
-                            await session.execute(
-                                select(NotificationDeliveryAttempt).where(
-                                    NotificationDeliveryAttempt.delivery_id == ex_row.id,
-                                    NotificationDeliveryAttempt.attempt_number
-                                    == ex_row.attempt_count,
+                    for ex_row in expired_rows:
+                        attempts = list(
+                            (
+                                await session.execute(
+                                    select(NotificationDeliveryAttempt).where(
+                                        NotificationDeliveryAttempt.delivery_id == ex_row.id,
+                                        NotificationDeliveryAttempt.attempt_number
+                                        == ex_row.attempt_count,
+                                    )
                                 )
                             )
+                            .scalars()
+                            .all()
                         )
-                        .scalars()
-                        .all()
-                    )
-                    has_initiated = any(
-                        a.event_type == NotificationAttemptEventType.INITIATED
-                        for a in attempts
-                    )
-                    has_terminal = any(
-                        a.event_type != NotificationAttemptEventType.INITIATED
-                        for a in attempts
-                    )
-                    unresolved_initiated = has_initiated and not has_terminal
+                        has_initiated = any(
+                            a.event_type == NotificationAttemptEventType.INITIATED
+                            for a in attempts
+                        )
+                        has_terminal = any(
+                            a.event_type != NotificationAttemptEventType.INITIATED
+                            for a in attempts
+                        )
+                        unresolved_initiated = has_initiated and not has_terminal
 
-                    if unresolved_initiated and not provider.supports_idempotency:
-                        ex_row.status = NotificationDeliveryStatus.UNCERTAIN_MANUAL_REVIEW
-                        ex_row.lease_token = None
-                        ex_row.lease_expires_at = None
-                        ex_row.next_retry_at = None
-                        ex_row.last_error = (
-                            "Lease expired with unresolved INITIATED attempt and no provider idempotency."
-                        )
-                        report.uncertain_manual_review += 1
-                    elif ex_row.attempt_count >= ex_row.max_attempts:
-                        ex_row.status = NotificationDeliveryStatus.DEAD_LETTER
-                        ex_row.lease_token = None
-                        ex_row.lease_expires_at = None
-                        ex_row.next_retry_at = None
-                        ex_row.last_error = (
-                            "Max email attempts reached after processing lease expiry."
-                        )
-                        report.dead_lettered += 1
-                    else:
-                        reclaimable_ids.append(ex_row.id)
+                        if unresolved_initiated and not provider.supports_idempotency:
+                            ex_row.status = NotificationDeliveryStatus.UNCERTAIN_MANUAL_REVIEW
+                            ex_row.lease_token = None
+                            ex_row.lease_expires_at = None
+                            ex_row.next_retry_at = None
+                            ex_row.last_error = (
+                                "Lease expired with unresolved INITIATED attempt and no provider idempotency."
+                            )
+                            await self._scrub_auth_delivery_token(
+                                session, ex_row.notification_id
+                            )
+                            report.uncertain_manual_review += 1
+                        elif ex_row.attempt_count >= ex_row.max_attempts:
+                            ex_row.status = NotificationDeliveryStatus.DEAD_LETTER
+                            ex_row.lease_token = None
+                            ex_row.lease_expires_at = None
+                            ex_row.next_retry_at = None
+                            ex_row.last_error = (
+                                "Max email attempts reached after processing lease expiry."
+                            )
+                            await self._scrub_auth_delivery_token(session, ex_row.notification_id)
+                            report.dead_lettered += 1
+                        else:
+                            reclaimable_ids.append(ex_row.id)
 
                 # 1B. Claim eligible PENDING, due FAILED, and safely reclaimable expired rows
                 eligible_filter = or_(
@@ -236,14 +284,17 @@ class EmailDeliveryWorker:
                         NotificationDelivery.id.in_(reclaimable_ids),
                     )
 
+                claim_conditions = [
+                    NotificationDelivery.channel == NotificationChannel.EMAIL,
+                    NotificationDelivery.attempt_count < NotificationDelivery.max_attempts,
+                    eligible_filter,
+                ]
+                if delivery_id is not None:
+                    claim_conditions.append(NotificationDelivery.id == delivery_id)
+
                 claim_stmt = (
                     select(NotificationDelivery)
-                    .where(
-                        NotificationDelivery.channel == NotificationChannel.EMAIL,
-                        NotificationDelivery.attempt_count
-                        < NotificationDelivery.max_attempts,
-                        eligible_filter,
-                    )
+                    .where(*claim_conditions)
                     .order_by(
                         NotificationDelivery.next_retry_at.asc().nullsfirst(),
                         NotificationDelivery.created_at.asc(),
@@ -294,7 +345,7 @@ class EmailDeliveryWorker:
         # Phase 2: Provider Invocation (Zero DB Row Locks Held)
         results: list[tuple[ClaimedEmailDelivery, EmailSendResult | None, bool]] = []
         for item in claimed_items:
-            if not self._settings.NOTIFICATION_EMAIL_DELIVERY_ENABLED:
+            if not bypass_kill_switch and not self._settings.NOTIFICATION_EMAIL_DELIVERY_ENABLED:
                 results.append((item, None, True))
                 continue
 
@@ -304,7 +355,7 @@ class EmailDeliveryWorker:
                 continue
 
             # Re-check kill switch immediately before calling provider
-            if not self._settings.NOTIFICATION_EMAIL_DELIVERY_ENABLED:
+            if not bypass_kill_switch and not self._settings.NOTIFICATION_EMAIL_DELIVERY_ENABLED:
                 results.append((item, None, True))
                 continue
 
@@ -381,6 +432,7 @@ class EmailDeliveryWorker:
                         row.last_error = (
                             "Email delivery disabled by kill switch before send."
                         )
+                        await self._scrub_auth_delivery_token(session, item.notification_id)
                         report.skipped += 1
                         continue
 
@@ -392,12 +444,14 @@ class EmailDeliveryWorker:
                         row.provider_message_id = send_res.provider_message_id
                         row.last_error = None
                         attempt_ev = NotificationAttemptEventType.SUCCEEDED
+                        await self._scrub_auth_delivery_token(session, item.notification_id)
                         report.sent += 1
                     elif send_res.outcome == "permanent_failure":
                         row.status = NotificationDeliveryStatus.DEAD_LETTER
                         row.next_retry_at = None
                         row.last_error = send_res.error_message or "Permanent email failure."
                         attempt_ev = NotificationAttemptEventType.FAILED
+                        await self._scrub_auth_delivery_token(session, item.notification_id)
                         report.dead_lettered += 1
                     elif send_res.outcome == "transient_failure":
                         attempt_ev = NotificationAttemptEventType.FAILED
@@ -405,6 +459,7 @@ class EmailDeliveryWorker:
                         if row.attempt_count >= row.max_attempts:
                             row.status = NotificationDeliveryStatus.DEAD_LETTER
                             row.next_retry_at = None
+                            await self._scrub_auth_delivery_token(session, item.notification_id)
                             report.dead_lettered += 1
                         else:
                             delay = compute_email_backoff_seconds(row.attempt_count)
@@ -419,6 +474,7 @@ class EmailDeliveryWorker:
                             if row.attempt_count >= row.max_attempts:
                                 row.status = NotificationDeliveryStatus.DEAD_LETTER
                                 row.next_retry_at = None
+                                await self._scrub_auth_delivery_token(session, item.notification_id)
                                 report.dead_lettered += 1
                             else:
                                 delay = compute_email_backoff_seconds(row.attempt_count)
@@ -428,6 +484,9 @@ class EmailDeliveryWorker:
                         else:
                             row.status = NotificationDeliveryStatus.UNCERTAIN_MANUAL_REVIEW
                             row.next_retry_at = None
+                            await self._scrub_auth_delivery_token(
+                                session, item.notification_id
+                            )
                             report.uncertain_manual_review += 1
 
                     session.add(
@@ -476,6 +535,67 @@ class EmailDeliveryWorker:
                 )
 
             try:
+                if notif.event_type in AUTH_EMAIL_EVENT_TYPES:
+                    if not notif.source_entity_id:
+                        return EmailSendResult(
+                            outcome="permanent_failure",
+                            provider_name=item.provider_name,
+                            error_code="AUTH_TOKEN_REFERENCE_MISSING",
+                            error_message="Authentication token reference is missing.",
+                        )
+                    try:
+                        token_id = uuid.UUID(str(notif.source_entity_id))
+                    except ValueError:
+                        return EmailSendResult(
+                            outcome="permanent_failure",
+                            provider_name=item.provider_name,
+                            error_code="AUTH_TOKEN_REFERENCE_INVALID",
+                            error_message="Authentication token reference is invalid.",
+                        )
+                    pg_now = await _get_db_now(session)
+                    token_record = await session.get(AuthActionToken, token_id)
+                    if (
+                        token_record is None
+                        or token_record.user_id != notif.recipient_user_id
+                        or token_record.used_at is not None
+                        or token_record.expires_at <= pg_now
+                        or not token_record.encrypted_delivery_token
+                    ):
+                        return EmailSendResult(
+                            outcome="permanent_failure",
+                            provider_name=item.provider_name,
+                            error_code="AUTH_TOKEN_EXPIRED_OR_CONSUMED",
+                            error_message="Authentication token is expired, consumed, or unavailable.",
+                        )
+                    expected_purpose = _AUTH_EVENT_TO_PURPOSE.get(notif.event_type)
+                    if expected_purpose is None or token_record.purpose != expected_purpose:
+                        return EmailSendResult(
+                            outcome="permanent_failure",
+                            provider_name=item.provider_name,
+                            error_code="AUTH_TOKEN_PURPOSE_MISMATCH",
+                            error_message="Authentication token purpose does not match notification event type.",
+                        )
+                    try:
+                        raw_token = decrypt_auth_delivery_token(
+                            token_record.encrypted_delivery_token
+                        )
+                    except InvalidToken:
+                        return EmailSendResult(
+                            outcome="permanent_failure",
+                            provider_name=item.provider_name,
+                            error_code="AUTH_TOKEN_DECRYPT_FAILED",
+                            error_message="Authentication delivery token could not be decrypted.",
+                        )
+                    return build_auth_email_request(
+                        event_type=notif.event_type,
+                        delivery_id=item.delivery_id,
+                        notification_id=item.notification_id,
+                        recipient_email=user.email,
+                        raw_token=raw_token,
+                        idempotency_key=f"notif-email:{item.delivery_id}",
+                        settings_obj=self._settings,
+                    )
+
                 return EmailSendRequest(
                     delivery_id=item.delivery_id,
                     notification_id=item.notification_id,
@@ -560,6 +680,7 @@ class EmailDeliveryWorker:
                     row.lease_expires_at = None
                     row.next_retry_at = None
                     row.last_error = reason[:500]
+                    await self._scrub_auth_delivery_token(session, row.notification_id)
                 report.eligible_found = len(rows)
                 report.skipped = len(rows)
         return report
@@ -572,48 +693,31 @@ async def _run_email_worker_cli(
     poll_interval: float,
     dry_run: bool,
 ) -> int:
+    configure_worker_logging()
     stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-
-    def _handle_signal(*_args: object) -> None:
-        loop.call_soon_threadsafe(stop_event.set)
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except (NotImplementedError, RuntimeError, ValueError):
-            try:
-                signal.signal(sig, _handle_signal)
-            except (ValueError, OSError):
-                pass
+    install_signal_handlers(stop_event)
 
     register_all_models()
     worker = EmailDeliveryWorker()
     try:
-        while not stop_event.is_set():
-            report = await worker.run_once(batch_size=batch_size, dry_run=dry_run)
-            print(
-                json.dumps(
-                    {
-                        "eligible_found": report.eligible_found,
-                        "claimed": report.claimed,
-                        "sent": report.sent,
-                        "failed_retry_scheduled": report.failed_retry_scheduled,
-                        "dead_lettered": report.dead_lettered,
-                        "uncertain_manual_review": report.uncertain_manual_review,
-                        "skipped": report.skipped,
-                        "stale_lease_aborted": report.stale_lease_aborted,
-                        "dry_run": report.dry_run,
-                    }
-                )
-            )
-            if once:
-                break
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-            except asyncio.TimeoutError:
-                continue
-        return 0
+        return await run_worker_loop(
+            worker_name="EmailDeliveryWorker",
+            run_once_fn=lambda: worker.run_once(batch_size=batch_size, dry_run=dry_run),
+            format_report_fn=lambda report: {
+                "eligible_found": report.eligible_found,
+                "claimed": report.claimed,
+                "sent": report.sent,
+                "failed_retry_scheduled": report.failed_retry_scheduled,
+                "dead_lettered": report.dead_lettered,
+                "uncertain_manual_review": report.uncertain_manual_review,
+                "skipped": report.skipped,
+                "stale_lease_aborted": report.stale_lease_aborted,
+                "dry_run": report.dry_run,
+            },
+            once=once,
+            poll_interval=poll_interval,
+            stop_event=stop_event,
+        )
     finally:
         await close_db_connection()
 
@@ -623,7 +727,13 @@ def email_worker_cli_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="RideFlow Lease-Fenced Email Delivery Worker"
     )
-    parser.add_argument("--once", action="store_true", help="Run a single batch and exit")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--once", action="store_true", help="Run a single batch and exit"
+    )
+    mode_group.add_argument(
+        "--loop", action="store_true", help="Run continuously in polling loop (default)"
+    )
     parser.add_argument(
         "--batch-size",
         type=int,

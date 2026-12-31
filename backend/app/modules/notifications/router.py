@@ -15,6 +15,12 @@ import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.rate_limit import (
+    rate_limit_admin_notif_action,
+    rate_limit_notif_mark_all_read,
+    rate_limit_notif_mark_read,
+    rate_limit_notif_preferences,
+)
 from app.database.session import get_db_session
 from app.modules.auth.dependencies import get_current_user, require_admin
 from app.modules.notifications.admin_service import (
@@ -100,11 +106,14 @@ async def get_unread_count(
     "/{notification_id}/read",
     response_model=NotificationRead,
     summary="Mark a single notification as read",
-    responses={404: {"description": "Notification not found"}},
+    responses={
+        404: {"description": "Notification not found"},
+        429: {"description": "Rate limit exceeded"},
+    },
 )
 async def mark_notification_read(
     notification_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(rate_limit_notif_mark_read),
     service: NotificationService = Depends(get_notification_service),
 ) -> NotificationRead:
     try:
@@ -123,10 +132,11 @@ async def mark_notification_read(
     "/read-all",
     response_model=MarkAllReadResponse,
     summary="Mark all eligible unread notifications as read",
+    responses={429: {"description": "Rate limit exceeded"}},
 )
 async def mark_all_notifications_read(
     category: NotificationCategory | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(rate_limit_notif_mark_all_read),
     service: NotificationService = Depends(get_notification_service),
 ) -> MarkAllReadResponse:
     return await service.mark_all_as_read(
@@ -151,11 +161,14 @@ async def get_notification_preferences(
     "/preferences",
     response_model=list[NotificationPreferenceRead],
     summary="Update notification preferences for authenticated user",
-    responses={422: {"description": "Mandatory/locked preference cannot be disabled"}},
+    responses={
+        422: {"description": "Mandatory/locked preference cannot be disabled"},
+        429: {"description": "Rate limit exceeded"},
+    },
 )
 async def update_notification_preferences(
     payload: NotificationPreferencesUpdateRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(rate_limit_notif_preferences),
     service: NotificationService = Depends(get_notification_service),
 ) -> list[NotificationPreferenceRead]:
     try:
@@ -294,12 +307,13 @@ async def admin_delivery_summary(
     "/deliveries/{delivery_id}/retry",
     response_model=AdminDeliveryActionResponse,
     summary="Manually retry an eligible failed or dead-letter delivery (Admin)",
+    responses={429: {"description": "Rate limit exceeded"}},
 )
 async def admin_retry_delivery(
     delivery_id: uuid.UUID,
     payload: AdminDeliveryRetryRequest,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(rate_limit_admin_notif_action),
     service: NotificationAdminService = Depends(get_notification_admin_service),
 ) -> AdminDeliveryActionResponse:
     try:
@@ -323,12 +337,13 @@ async def admin_retry_delivery(
     "/deliveries/{delivery_id}/resolve-uncertain",
     response_model=AdminDeliveryActionResponse,
     summary="Resolve an UNCERTAIN_MANUAL_REVIEW delivery (Admin)",
+    responses={429: {"description": "Rate limit exceeded"}},
 )
 async def admin_resolve_uncertain_delivery(
     delivery_id: uuid.UUID,
     payload: AdminUncertainResolveRequest,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(rate_limit_admin_notif_action),
     service: NotificationAdminService = Depends(get_notification_admin_service),
 ) -> AdminDeliveryActionResponse:
     try:

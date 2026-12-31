@@ -164,13 +164,22 @@ async def test_email_verification_lifecycle_cooldown_and_token_hygiene(
         assert first_token not in caplog.text
         assert second_token not in caplog.text
         async with async_session_factory() as session:
-            assert (
-                await session.execute(
-                    select(func.count(Notification.id)).where(
-                        Notification.recipient_user_id == user_id
+            notifs = list(
+                (
+                    await session.execute(
+                        select(Notification).where(
+                            Notification.recipient_user_id == user_id
+                        )
                     )
                 )
-            ).scalar_one() == 0
+                .scalars()
+                .all()
+            )
+            for notif in notifs:
+                assert first_token not in notif.body
+                assert second_token not in notif.body
+                assert first_token not in str(notif.data)
+                assert second_token not in str(notif.data)
             assert (
                 await session.execute(
                     select(func.count(NotificationOutboxEvent.id)).where(

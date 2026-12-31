@@ -21,12 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.security import (
     create_access_token,
+    encrypt_auth_delivery_token,
     generate_refresh_token,
     hash_password,
     hash_token,
     validate_password_policy,
     verify_password,
 )
+from app.database.session import async_session_factory
 from app.modules.auth.models import AuthTokenPurpose
 from app.modules.auth.repository import (
     AuthActionTokenRepository,
@@ -49,11 +51,16 @@ from app.modules.auth.schemas import (
     VerifyEmailRequest,
     VerifyEmailResponse,
 )
+from app.modules.notifications.auth_email import (
+    AUTH_EMAIL_VERIFICATION_EVENT,
+    AUTH_PASSWORD_RESET_EVENT,
+)
 from app.modules.notifications.email_provider import (
     EmailProvider,
     EmailSafetyConfigurationError,
-    EmailSendRequest,
 )
+from app.modules.notifications.email_worker import EmailDeliveryWorker
+from app.modules.notifications.service import NotificationService
 from app.modules.users.models import User, UserRole
 from app.modules.users.repository import UserRepository
 from app.modules.users.schemas import UserRead
@@ -169,6 +176,7 @@ class AuthService:
         now = datetime.now(timezone.utc)
         raw_verify_token: str | None = None
         verify_token_id: uuid.UUID | None = None
+        verify_delivery_id: uuid.UUID | None = None
 
         try:
             async with self._transaction():
@@ -191,32 +199,38 @@ class AuthService:
                     purpose=AuthTokenPurpose.EMAIL_VERIFICATION,
                     token_hash=verify_token_hash,
                     expires_at=verify_expires_at,
+                    encrypted_delivery_token=encrypt_auth_delivery_token(raw_verify_token),
                 )
                 verify_token_id = verify_record.id
+                enqueue_res = await NotificationService(self.session).enqueue_in_tx(
+                    recipient_user_id=user.id,
+                    recipient_role=user.role,
+                    event_type=AUTH_EMAIL_VERIFICATION_EVENT,
+                    idempotency_key=f"auth-email-verification:{verify_record.id}",
+                    source_entity_type="auth_action_token",
+                    source_entity_id=str(verify_record.id),
+                    email_only=True,
+                )
+                verify_delivery_id = enqueue_res.email_delivery_id
         except IntegrityError as exc:
             # Handles concurrent duplicate registrations racing past the pre-check
             raise EmailAlreadyExistsError("An account with this email already exists.") from exc
 
         if (
-            raw_verify_token is not None
+            verify_delivery_id is not None
             and verify_token_id is not None
             and self.email_provider is not None
         ):
-            email_req = self._build_verification_email_request(
-                user_email=user.email,
-                token_id=verify_token_id,
-                raw_token=raw_verify_token,
-            )
             if background_tasks is not None:
                 background_tasks.add_task(
                     self._deliver_auth_email,
-                    email_req,
+                    verify_delivery_id,
                     user.id,
                     "email verification",
                 )
             else:
                 await self._deliver_auth_email(
-                    email_req,
+                    verify_delivery_id,
                     user.id,
                     "email verification",
                 )
@@ -378,14 +392,22 @@ class AuthService:
 
     async def _deliver_auth_email(
         self,
-        email_req: EmailSendRequest,
+        delivery_id: uuid.UUID,
         target_user_id: uuid.UUID | None,
         purpose_label: str,
     ) -> None:
-        if self.email_provider is None:
+        if self.email_provider is None or self.email_provider.provider_name == "disabled":
             return
         try:
-            await self.email_provider.send_email(email_req)
+            worker = EmailDeliveryWorker(
+                session_factory=async_session_factory,
+                provider=self.email_provider,
+            )
+            await worker.run_once(
+                batch_size=1,
+                delivery_id=delivery_id,
+                bypass_kill_switch=(self.email_provider.provider_name == "fake"),
+            )
         except EmailSafetyConfigurationError as exc:
             logger.warning(
                 "Auth %s email skipped for user_id=%s: %s",
@@ -401,30 +423,6 @@ class AuthService:
                 exc.__class__.__name__,
             )
 
-    def _build_verification_email_request(
-        self,
-        *,
-        user_email: str,
-        token_id: uuid.UUID,
-        raw_token: str,
-    ) -> EmailSendRequest:
-        verify_link = f"{settings.FRONTEND_BASE_URL}/verify-email?token={raw_token}"
-        ttl_hours = max(1, settings.AUTH_EMAIL_VERIFICATION_TOKEN_EXPIRE_MINUTES // 60)
-        return EmailSendRequest(
-            delivery_id=uuid.uuid4(),
-            notification_id=token_id,
-            recipient_email=user_email,
-            subject="Verify your RideFlow email address",
-            body_text=(
-                "Welcome to RideFlow! Please verify your email address.\n\n"
-                f"Use this link within {ttl_hours} hours to verify your account:\n"
-                f"{verify_link}\n\n"
-                "If you did not create a RideFlow account, you can safely ignore this email."
-            ),
-            from_address=settings.NOTIFICATION_EMAIL_FROM_ADDRESS,
-            idempotency_key=f"auth-email-verification:{token_id}",
-        )
-
     async def forgot_password(
         self,
         payload: ForgotPasswordRequest,
@@ -439,9 +437,7 @@ class AuthService:
         """
         normalized_email = payload.email.strip().lower()
         now = datetime.now(timezone.utc)
-        raw_token: str | None = None
-        token_id: uuid.UUID | None = None
-        recipient_email: str | None = None
+        delivery_id: uuid.UUID | None = None
         target_user_id: uuid.UUID | None = None
 
         async with self._transaction():
@@ -461,43 +457,31 @@ class AuthService:
                     purpose=AuthTokenPurpose.PASSWORD_RESET,
                     token_hash=token_hash,
                     expires_at=expires_at,
+                    encrypted_delivery_token=encrypt_auth_delivery_token(raw_token),
                 )
-                token_id = token_record.id
-                recipient_email = user.email
+                enqueue_res = await NotificationService(self.session).enqueue_in_tx(
+                    recipient_user_id=user.id,
+                    recipient_role=user.role,
+                    event_type=AUTH_PASSWORD_RESET_EVENT,
+                    idempotency_key=f"auth-password-reset:{token_record.id}",
+                    source_entity_type="auth_action_token",
+                    source_entity_id=str(token_record.id),
+                    email_only=True,
+                )
+                delivery_id = enqueue_res.email_delivery_id
                 target_user_id = user.id
 
-        if (
-            raw_token is not None
-            and token_id is not None
-            and recipient_email is not None
-            and self.email_provider is not None
-        ):
-            reset_link = f"{settings.FRONTEND_BASE_URL}/reset-password?token={raw_token}"
-            ttl_minutes = settings.AUTH_PASSWORD_RESET_TOKEN_EXPIRE_MINUTES
-            email_req = EmailSendRequest(
-                delivery_id=uuid.uuid4(),
-                notification_id=token_id,
-                recipient_email=recipient_email,
-                subject="Reset your RideFlow password",
-                body_text=(
-                    "We received a request to reset your RideFlow password.\n\n"
-                    f"Use this link within {ttl_minutes} minutes to choose a new password:\n"
-                    f"{reset_link}\n\n"
-                    "If you did not request a password reset, you can safely ignore this email."
-                ),
-                from_address=settings.NOTIFICATION_EMAIL_FROM_ADDRESS,
-                idempotency_key=f"auth-password-reset:{token_id}",
-            )
+        if delivery_id is not None and self.email_provider is not None:
             if background_tasks is not None:
                 background_tasks.add_task(
                     self._deliver_auth_email,
-                    email_req,
+                    delivery_id,
                     target_user_id,
                     "password reset",
                 )
             else:
                 await self._deliver_auth_email(
-                    email_req,
+                    delivery_id,
                     target_user_id,
                     "password reset",
                 )
@@ -539,6 +523,7 @@ class AuthService:
                 raise InactiveAccountError("Account is inactive.")
 
             token_record.used_at = now
+            token_record.encrypted_delivery_token = None
             await self.action_token_repo.invalidate_unused_for_user(
                 user.id,
                 AuthTokenPurpose.PASSWORD_RESET,
@@ -628,6 +613,7 @@ class AuthService:
                 raise InactiveAccountError("Account is inactive.")
 
             token_record.used_at = now
+            token_record.encrypted_delivery_token = None
             await self.action_token_repo.invalidate_unused_for_user(
                 user.id,
                 AuthTokenPurpose.EMAIL_VERIFICATION,
@@ -653,9 +639,7 @@ class AuthService:
         """
         normalized_email = payload.email.strip().lower()
         now = datetime.now(timezone.utc)
-        raw_token: str | None = None
-        token_id: uuid.UUID | None = None
-        recipient_email: str | None = None
+        delivery_id: uuid.UUID | None = None
         target_user_id: uuid.UUID | None = None
 
         async with self._transaction():
@@ -696,32 +680,31 @@ class AuthService:
                     purpose=AuthTokenPurpose.EMAIL_VERIFICATION,
                     token_hash=token_hash,
                     expires_at=expires_at,
+                    encrypted_delivery_token=encrypt_auth_delivery_token(raw_token),
                 )
-                token_id = token_record.id
-                recipient_email = user.email
+                enqueue_res = await NotificationService(self.session).enqueue_in_tx(
+                    recipient_user_id=user.id,
+                    recipient_role=user.role,
+                    event_type=AUTH_EMAIL_VERIFICATION_EVENT,
+                    idempotency_key=f"auth-email-verification:{token_record.id}",
+                    source_entity_type="auth_action_token",
+                    source_entity_id=str(token_record.id),
+                    email_only=True,
+                )
+                delivery_id = enqueue_res.email_delivery_id
                 target_user_id = user.id
 
-        if (
-            raw_token is not None
-            and token_id is not None
-            and recipient_email is not None
-            and self.email_provider is not None
-        ):
-            email_req = self._build_verification_email_request(
-                user_email=recipient_email,
-                token_id=token_id,
-                raw_token=raw_token,
-            )
+        if delivery_id is not None and self.email_provider is not None:
             if background_tasks is not None:
                 background_tasks.add_task(
                     self._deliver_auth_email,
-                    email_req,
+                    delivery_id,
                     target_user_id,
                     "email verification",
                 )
             else:
                 await self._deliver_auth_email(
-                    email_req,
+                    delivery_id,
                     target_user_id,
                     "email verification",
                 )

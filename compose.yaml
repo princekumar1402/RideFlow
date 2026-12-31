@@ -112,7 +112,7 @@ services:
       - rideflow_net
 
   # ---------------------------------------------------------------------------
-  # Notification Workers (Milestone 14B.1 — opt-in via `--profile workers`)
+  # Notification Workers (Milestone 14B.1 + M19.2 — `--profile workers`)
   # ---------------------------------------------------------------------------
   email_worker:
     build:
@@ -121,7 +121,7 @@ services:
     container_name: rideflow_email_worker
     profiles: ["workers"]
     restart: unless-stopped
-    command: ["python", "-m", "app.modules.notifications.email_worker", "--poll-interval", "2.0"]
+    command: ["python", "-m", "app.modules.notifications.email_worker", "--loop", "--poll-interval", "2.0"]
     environment:
       APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-true}
@@ -129,6 +129,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
       DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
       REDIS_URL: redis://:@redis:6379/0
+      WORKER_HEARTBEAT_FILE: /tmp/worker_heartbeat
       NOTIFICATION_EMAIL_PROVIDER: ${NOTIFICATION_EMAIL_PROVIDER:-smtp}
       NOTIFICATION_EMAIL_DELIVERY_ENABLED: ${NOTIFICATION_EMAIL_DELIVERY_ENABLED:-false}
       NOTIFICATION_EMAIL_ALLOW_REAL_SENDING: ${NOTIFICATION_EMAIL_ALLOW_REAL_SENDING:-false}
@@ -142,8 +143,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/worker_heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 60 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - rideflow_net
 
@@ -154,7 +159,7 @@ services:
     container_name: rideflow_outbox_relay
     profiles: ["workers"]
     restart: unless-stopped
-    command: ["python", "-m", "app.modules.notifications.outbox_relay", "--poll-interval", "1.0"]
+    command: ["python", "-m", "app.modules.notifications.outbox_relay", "--loop", "--poll-interval", "1.0"]
     environment:
       APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-true}
@@ -162,11 +167,18 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
       DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
       REDIS_URL: redis://:@redis:6379/0
+      WORKER_HEARTBEAT_FILE: /tmp/worker_heartbeat
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/worker_heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 60 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - rideflow_net
 
@@ -177,7 +189,7 @@ services:
     container_name: rideflow_retention_worker
     profiles: ["workers"]
     restart: unless-stopped
-    command: ["python", "-m", "app.modules.notifications.retention_worker", "--poll-interval", "300.0"]
+    command: ["python", "-m", "app.modules.notifications.retention_worker", "--loop", "--poll-interval", "300.0"]
     environment:
       APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-true}
@@ -185,9 +197,16 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
       DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rideflow_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rideflow}
       REDIS_URL: redis://:@redis:6379/0
+      WORKER_HEARTBEAT_FILE: /tmp/worker_heartbeat
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/worker_heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 420 else 1)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - rideflow_net
 
@@ -297,6 +316,96 @@ services:
       - ./frontend:/app
     depends_on:
       - staging_api
+    networks:
+      - rideflow_net
+
+  staging_outbox_relay:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_staging_outbox_relay
+    profiles: ["staging"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.notifications.outbox_relay", "--loop", "--poll-interval", "1.0"]
+    environment:
+      APP_ENV: staging
+      DEBUG: "false"
+      SECRET_KEY: ${STAGING_SECRET_KEY:-replace-with-a-unique-64-char-random-staging-secret-key}
+      DATABASE_URL: postgresql+asyncpg://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      DATABASE_URL_SYNC: postgresql://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      REDIS_URL: redis://:@redis:6379/1
+      WORKER_HEARTBEAT_FILE: /tmp/worker_heartbeat
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/worker_heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 60 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - rideflow_net
+
+  staging_email_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_staging_email_worker
+    profiles: ["staging"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.notifications.email_worker", "--loop", "--poll-interval", "2.0"]
+    environment:
+      APP_ENV: staging
+      DEBUG: "false"
+      SECRET_KEY: ${STAGING_SECRET_KEY:-replace-with-a-unique-64-char-random-staging-secret-key}
+      DATABASE_URL: postgresql+asyncpg://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      DATABASE_URL_SYNC: postgresql://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      REDIS_URL: redis://:@redis:6379/1
+      WORKER_HEARTBEAT_FILE: /tmp/worker_heartbeat
+      NOTIFICATION_EMAIL_PROVIDER: ${NOTIFICATION_EMAIL_PROVIDER:-disabled}
+      NOTIFICATION_FAKE_EMAIL_ENABLED: ${NOTIFICATION_FAKE_EMAIL_ENABLED:-false}
+      NOTIFICATION_EMAIL_DELIVERY_ENABLED: ${NOTIFICATION_EMAIL_DELIVERY_ENABLED:-false}
+      NOTIFICATION_EMAIL_ALLOW_REAL_SENDING: ${NOTIFICATION_EMAIL_ALLOW_REAL_SENDING:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/worker_heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 60 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - rideflow_net
+
+  staging_retention_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rideflow_staging_retention_worker
+    profiles: ["staging"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.modules.notifications.retention_worker", "--loop", "--poll-interval", "300.0"]
+    environment:
+      APP_ENV: staging
+      DEBUG: "false"
+      SECRET_KEY: ${STAGING_SECRET_KEY:-replace-with-a-unique-64-char-random-staging-secret-key}
+      DATABASE_URL: postgresql+asyncpg://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      DATABASE_URL_SYNC: postgresql://${STAGING_DB_USER:-rideflow_staging_user}:${STAGING_DB_PASSWORD:-replace-with-strong-staging-db-password}@postgres:5432/${STAGING_DB:-rideflow_staging}
+      REDIS_URL: redis://:@redis:6379/1
+      WORKER_HEARTBEAT_FILE: /tmp/worker_heartbeat
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/worker_heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 420 else 1)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - rideflow_net
 

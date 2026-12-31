@@ -67,6 +67,12 @@ from app.modules.drivers.models import (
     DriverProfile,
 )
 from app.modules.drivers.sessions import sync_availability_session_in_tx
+from app.modules.notifications.events import (
+    emit_driver_kyc_decision_in_tx,
+    emit_kyc_document_decision_in_tx,
+    emit_passenger_account_governance_in_tx,
+    emit_vehicle_governance_in_tx,
+)
 from app.modules.rides.models import RideRequestStatus, RideType
 from app.modules.trips.models import TripStatus
 from app.modules.users.models import PassengerProfile, User, UserRole
@@ -367,6 +373,14 @@ class AdminService:
                     "availability_status": profile.availability_status.value,
                 },
             )
+            await emit_driver_kyc_decision_in_tx(
+                self.session,
+                driver_user_id=profile.user_id,
+                driver_profile_id=profile.id,
+                event_type="driver.kyc_approved",
+                status=profile.approval_status.value,
+                occurred_at=now,
+            )
             detail = await self.repo.get_driver_detail(driver_id)
             assert detail is not None
 
@@ -430,6 +444,15 @@ class AdminService:
                 reason=payload.reason,
                 audit_metadata={"availability_forced_offline": forced_offline},
             )
+            await emit_driver_kyc_decision_in_tx(
+                self.session,
+                driver_user_id=profile.user_id,
+                driver_profile_id=profile.id,
+                event_type="driver.kyc_rejected",
+                status=profile.approval_status.value,
+                occurred_at=now,
+                feedback=payload.reason,
+            )
             detail = await self.repo.get_driver_detail(driver_id)
             assert detail is not None
 
@@ -491,6 +514,15 @@ class AdminService:
                 new_status=profile.approval_status.value,
                 reason=payload.reason,
                 audit_metadata={"availability_forced_offline": forced_offline},
+            )
+            await emit_driver_kyc_decision_in_tx(
+                self.session,
+                driver_user_id=profile.user_id,
+                driver_profile_id=profile.id,
+                event_type="driver.suspended",
+                status=profile.approval_status.value,
+                occurred_at=now,
+                feedback=payload.reason,
             )
             detail = await self.repo.get_driver_detail(driver_id)
             assert detail is not None
@@ -557,6 +589,14 @@ class AdminService:
                 new_status=profile.approval_status.value,
                 reason=payload.reason,
                 audit_metadata={"availability_status": profile.availability_status.value},
+            )
+            await emit_driver_kyc_decision_in_tx(
+                self.session,
+                driver_user_id=profile.user_id,
+                driver_profile_id=profile.id,
+                event_type="driver.reinstated",
+                status=profile.approval_status.value,
+                occurred_at=now,
             )
             detail = await self.repo.get_driver_detail(driver_id)
             assert detail is not None
@@ -674,6 +714,14 @@ class AdminService:
                 reason=payload.reason,
                 audit_metadata={"is_primary": vehicle.is_primary},
             )
+            await emit_vehicle_governance_in_tx(
+                self.session,
+                driver_user_id=driver_profile.user_id,
+                vehicle_id=vehicle.id,
+                event_type="vehicle.verified",
+                status=vehicle.verification_status.value,
+                occurred_at=now,
+            )
             detail = await self.repo.get_vehicle_detail(vehicle_id)
             assert detail is not None
 
@@ -747,6 +795,15 @@ class AdminService:
                     "is_primary": vehicle.is_primary,
                     "availability_forced_offline": forced_offline,
                 },
+            )
+            await emit_vehicle_governance_in_tx(
+                self.session,
+                driver_user_id=driver_profile.user_id,
+                vehicle_id=vehicle.id,
+                event_type="vehicle.rejected",
+                status=vehicle.verification_status.value,
+                occurred_at=now,
+                feedback=payload.reason,
             )
             detail = await self.repo.get_vehicle_detail(vehicle_id)
             assert detail is not None
@@ -823,6 +880,15 @@ class AdminService:
                     "availability_forced_offline": forced_offline,
                 },
             )
+            await emit_vehicle_governance_in_tx(
+                self.session,
+                driver_user_id=driver_profile.user_id,
+                vehicle_id=vehicle.id,
+                event_type="vehicle.suspended",
+                status=vehicle.verification_status.value,
+                occurred_at=now,
+                feedback=payload.reason,
+            )
             detail = await self.repo.get_vehicle_detail(vehicle_id)
             assert detail is not None
 
@@ -875,6 +941,14 @@ class AdminService:
                 new_status=vehicle.verification_status.value,
                 reason=payload.reason,
                 audit_metadata={"is_primary": vehicle.is_primary},
+            )
+            await emit_vehicle_governance_in_tx(
+                self.session,
+                driver_user_id=driver_profile.user_id,
+                vehicle_id=vehicle.id,
+                event_type="vehicle.reinstated",
+                status=vehicle.verification_status.value,
+                occurred_at=now,
             )
             detail = await self.repo.get_vehicle_detail(vehicle_id)
             assert detail is not None
@@ -1073,6 +1147,13 @@ class AdminService:
                 reason=payload.reason,
                 audit_metadata={"revoked_refresh_tokens": revoked_tokens},
             )
+            await emit_passenger_account_governance_in_tx(
+                self.session,
+                passenger_user_id=user.id,
+                event_type="passenger.suspended",
+                status="suspended",
+                occurred_at=now,
+            )
             detail = await self.repo.get_passenger_detail(user.id)
             assert detail is not None
 
@@ -1087,6 +1168,7 @@ class AdminService:
     ) -> AdminPassengerDetail:
         """Reactivate a suspended passenger account without resetting token_version."""
         self._ensure_admin(admin_user)
+        now = datetime.now(timezone.utc)
 
         async with self._transaction():
             user = await self.repo.get_user_by_id_for_update(user_id)
@@ -1114,6 +1196,13 @@ class AdminService:
                 new_status="active",
                 reason=payload.reason,
                 audit_metadata={"token_version": user.token_version},
+            )
+            await emit_passenger_account_governance_in_tx(
+                self.session,
+                passenger_user_id=user.id,
+                event_type="passenger.reactivated",
+                status="active",
+                occurred_at=now,
             )
             detail = await self.repo.get_passenger_detail(user.id)
             assert detail is not None
@@ -1456,6 +1545,15 @@ class AdminService:
                     "version": doc.version,
                 },
             )
+            await emit_kyc_document_decision_in_tx(
+                self.session,
+                driver_user_id=profile.user_id,
+                document_id=doc.id,
+                document_category=doc.document_category,
+                version=doc.version,
+                event_type="kyc.document_approved",
+                status=doc.status.value,
+            )
             await self.session.refresh(doc)
 
         return KycDocumentRead.model_validate(doc)
@@ -1467,6 +1565,7 @@ class AdminService:
         payload: AdminReasonRequest,
     ) -> KycDocumentRead:
         self._ensure_admin(admin_user)
+        now = datetime.now(timezone.utc)
 
         async with self._transaction():
             doc = await self.repo.get_kyc_document_by_id_for_update(document_id)
@@ -1506,6 +1605,16 @@ class AdminService:
                     "document_category": doc.document_category,
                     "version": doc.version,
                 },
+            )
+            await emit_kyc_document_decision_in_tx(
+                self.session,
+                driver_user_id=profile.user_id,
+                document_id=doc.id,
+                document_category=doc.document_category,
+                version=doc.version,
+                event_type="kyc.document_rejected",
+                status=doc.status.value,
+                feedback=payload.reason,
             )
             await self.session.refresh(doc)
 
