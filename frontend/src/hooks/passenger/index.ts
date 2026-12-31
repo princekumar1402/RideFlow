@@ -60,3 +60,10 @@ export {
   useTripPaymentQuery,
   useVerifyOnlinePaymentMutation,
 } from "@/hooks/passenger/usePassengerPayments";
+export {
+  useCreateSavedPlaceMutation,
+  useDeleteSavedPlaceMutation,
+  useSavedPlaceQuery,
+  useSavedPlacesQuery,
+  useUpdateSavedPlaceMutation,
+} from "@/hooks/passenger/useSavedPlaces";

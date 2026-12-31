@@ -4,11 +4,12 @@ import {
   AlertCircle,
   CheckCircle2,
   Info,
+  MapPin,
   RefreshCw,
   UserCheck,
 } from "lucide-react";
 import { useForm } from "react-hook-form";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { AccountSecurityCard } from "@/components/auth/AccountSecurityCard";
 import { Badge } from "@/components/ui/badge";
@@ -483,6 +484,28 @@ export function PassengerProfilePage() {
         emailVerifiedAt={activeUser?.email_verified_at}
         loginPath="/login"
       />
+
+      {/* Saved Places Shortcut */}
+      <section className="flex flex-col justify-between gap-gutter-md rounded-md border border-border bg-surface p-gutter-lg shadow-card sm:flex-row sm:items-center">
+        <div className="flex items-start gap-3">
+          <MapPin
+            className="mt-0.5 h-5 w-5 shrink-0 text-primary"
+            aria-hidden="true"
+          />
+          <div>
+            <h3 className="text-title-md text-foreground">Saved Places</h3>
+            <p className="mt-1 text-body-sm text-secondary-text">
+              Manage your Home, Work, and frequent pickup or drop-off locations.
+            </p>
+          </div>
+        </div>
+        <Link
+          to="/passenger/saved-places"
+          className="inline-flex h-10 shrink-0 items-center justify-center rounded border border-border bg-surface px-4 text-label-lg text-foreground transition-colors duration-state hover:bg-surface-subtle"
+        >
+          Manage Saved Places
+        </Link>
+      </section>
 
       {/* Unsupported Wallet Notice (Deferred to M15) */}
       <section className="flex items-start gap-3 rounded-md border border-border bg-surface-subtle p-gutter-md">

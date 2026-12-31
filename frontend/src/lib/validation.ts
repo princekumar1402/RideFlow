@@ -310,3 +310,36 @@ export function extractApiErrorMessage(
 
   return fallback;
 }
+
+
+export const MAX_SAVED_PLACES_PER_USER = 20;
+
+export const savedPlaceFormSchema = z.object({
+  place_type: z.enum(["home", "work", "custom"]),
+  label: z
+    .string()
+    .trim()
+    .min(1, "Label is required.")
+    .max(60, "Label must not exceed 60 characters."),
+  address: z
+    .string()
+    .trim()
+    .min(3, "Address must be at least 3 characters.")
+    .max(255, "Address must not exceed 255 characters."),
+  landmark: z
+    .string()
+    .trim()
+    .max(120, "Landmark must not exceed 120 characters."),
+  latitude: z
+    .number({ message: "Latitude must be a valid number." })
+    .finite("Latitude must be finite.")
+    .min(-90, "Latitude must be between -90 and 90.")
+    .max(90, "Latitude must be between -90 and 90."),
+  longitude: z
+    .number({ message: "Longitude must be a valid number." })
+    .finite("Longitude must be finite.")
+    .min(-180, "Longitude must be between -180 and 180.")
+    .max(180, "Longitude must be between -180 and 180."),
+});
+
+export type SavedPlaceFormValues = z.infer<typeof savedPlaceFormSchema>;

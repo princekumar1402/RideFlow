@@ -18,6 +18,10 @@ export const passengerQueryKeys = {
   all: ["passenger"] as const,
   me: () => ["passenger", "me"] as const,
   profile: () => ["passenger", "profile"] as const,
+  savedPlaces: (params?: unknown) =>
+    ["passenger", "saved-places", params ?? "all"] as const,
+  savedPlace: (placeId: string) =>
+    ["passenger", "saved-place", placeId] as const,
   unreadCount: () => ["passenger", "notifications", "unread-count"] as const,
   notifications: (params?: unknown) =>
     ["passenger", "notifications", "list", params ?? "all"] as const,

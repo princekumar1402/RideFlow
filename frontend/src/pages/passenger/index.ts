@@ -7,4 +7,5 @@ export { PassengerProfilePage } from "@/pages/passenger/PassengerProfilePage";
 export { PaymentsPage } from "@/pages/passenger/PaymentsPage";
 export { RefundStatusPage } from "@/pages/passenger/RefundStatusPage";
 export { RideHistoryPage } from "@/pages/passenger/RideHistoryPage";
+export { SavedPlacesPage } from "@/pages/passenger/SavedPlacesPage";
 export { TripDetailsPage } from "@/pages/passenger/TripDetailsPage";
