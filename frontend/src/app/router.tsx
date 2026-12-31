@@ -39,6 +39,7 @@ import {
   PaymentsPage,
   RefundStatusPage,
   RideHistoryPage,
+  SavedPlacesPage,
   TripDetailsPage,
 } from "@/pages/passenger";
 
@@ -237,6 +238,10 @@ export const appRoutes: RouteObject[] = [
           {
             path: "profile",
             element: <PassengerProfilePage />,
+          },
+          {
+            path: "saved-places",
+            element: <SavedPlacesPage />,
           },
           {
             path: "*",

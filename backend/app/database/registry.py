@@ -19,6 +19,7 @@ def register_all_models() -> None:
     import app.modules.notifications.models  # noqa: F401
     import app.modules.payments.models  # noqa: F401
     import app.modules.rides.models  # noqa: F401
+    import app.modules.saved_places.models  # noqa: F401
     import app.modules.tracking.models  # noqa: F401
     import app.modules.trips.models  # noqa: F401
     import app.modules.users.models  # noqa: F401

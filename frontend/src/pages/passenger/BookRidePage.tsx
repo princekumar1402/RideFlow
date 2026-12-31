@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertCircle, ArrowLeft, Car, Users } from "lucide-react";
+import { AlertCircle, ArrowLeft, Car, MapPin, Users } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "@/auth/AuthContext";
 import { CoordinatePickerMap } from "@/components/passenger/CoordinatePickerMap";
 import { FareQuoteCard } from "@/components/passenger/FareQuoteCard";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,9 @@ import {
   useCreateRideMutation,
   useFareEstimateQuery,
   usePassengerProfileQuery,
+  useSavedPlacesQuery,
 } from "@/hooks/passenger";
+import { isValidLatLng } from "@/lib/mapConfig";
 import {
   BENGALURU_LOCATION_PRESETS,
   type LocationPreset,
@@ -22,7 +25,11 @@ import {
   rideBookingFormSchema,
   type RideBookingFormValues,
 } from "@/lib/validation";
-import type { FareEstimateRequest, RideType } from "@/types/passenger";
+import type {
+  FareEstimateRequest,
+  RideType,
+  SavedPlaceRead,
+} from "@/types/passenger";
 
 const RIDE_TYPE_OPTIONS: ReadonlyArray<{
   value: RideType;
@@ -35,6 +42,7 @@ const RIDE_TYPE_OPTIONS: ReadonlyArray<{
 ];
 
 export function BookRidePage() {
+  const { user: authUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const presetFromNav = (
@@ -42,12 +50,18 @@ export function BookRidePage() {
   )?.destinationPreset;
 
   const { data: profile } = usePassengerProfileQuery();
+  const savedPlacesQuery = useSavedPlacesQuery(
+    { limit: 50, offset: 0 },
+    Boolean(authUser)
+  );
   const createRideMutation = useCreateRideMutation();
   const submittingRef = useRef(false);
 
   const defaultPickup = BENGALURU_LOCATION_PRESETS[0];
   const defaultDropoff = presetFromNav ?? BENGALURU_LOCATION_PRESETS[1];
 
+  const [selectedPickupPlaceId, setSelectedPickupPlaceId] = useState("");
+  const [selectedDropoffPlaceId, setSelectedDropoffPlaceId] = useState("");
   const [submitError, setSubmitError] = useState<{
     message: string;
     needsProfile?: boolean;
@@ -121,7 +135,58 @@ export function BookRidePage() {
 
   const fareQuery = useFareEstimateQuery(debouncedEstimateReq);
 
+  const validSavedPlaces = useMemo<SavedPlaceRead[]>(
+    () =>
+      (savedPlacesQuery.data?.items ?? []).filter((place) =>
+        isValidLatLng(place.latitude, place.longitude)
+      ),
+    [savedPlacesQuery.data?.items]
+  );
+
+  // Clear deleted/unavailable selection IDs on refetch without overwriting manual form fields.
+  useEffect(() => {
+    if (
+      selectedPickupPlaceId &&
+      !validSavedPlaces.some((place) => place.id === selectedPickupPlaceId)
+    ) {
+      setSelectedPickupPlaceId("");
+    }
+    if (
+      selectedDropoffPlaceId &&
+      !validSavedPlaces.some((place) => place.id === selectedDropoffPlaceId)
+    ) {
+      setSelectedDropoffPlaceId("");
+    }
+  }, [validSavedPlaces, selectedPickupPlaceId, selectedDropoffPlaceId]);
+
+  const applySavedPlace = (target: "pickup" | "dropoff", placeId: string) => {
+    if (!placeId) {
+      if (target === "pickup") {
+        setSelectedPickupPlaceId("");
+      } else {
+        setSelectedDropoffPlaceId("");
+      }
+      return;
+    }
+    const place = validSavedPlaces.find((item) => item.id === placeId);
+    if (!place) {
+      return;
+    }
+    if (target === "pickup") {
+      setSelectedPickupPlaceId(place.id);
+      setValue("pickup_address", place.address, { shouldValidate: true });
+      setValue("pickup_latitude", place.latitude, { shouldValidate: true });
+      setValue("pickup_longitude", place.longitude, { shouldValidate: true });
+    } else {
+      setSelectedDropoffPlaceId(place.id);
+      setValue("dropoff_address", place.address, { shouldValidate: true });
+      setValue("dropoff_latitude", place.latitude, { shouldValidate: true });
+      setValue("dropoff_longitude", place.longitude, { shouldValidate: true });
+    }
+  };
+
   const applyDestinationPreset = (preset: LocationPreset) => {
+    setSelectedDropoffPlaceId("");
     setValue("dropoff_address", preset.address, { shouldValidate: true });
     setValue("dropoff_latitude", preset.latitude, { shouldValidate: true });
     setValue("dropoff_longitude", preset.longitude, { shouldValidate: true });
@@ -248,6 +313,36 @@ export function BookRidePage() {
                 <div className="space-y-2 rounded border border-border bg-surface-subtle/50 p-3">
                   <div className="flex flex-col gap-1">
                     <label
+                      htmlFor="book-pickup-saved-place"
+                      className="flex items-center gap-1.5 text-label-sm text-secondary-text"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                      <span>Saved pickup place</span>
+                    </label>
+                    <select
+                      id="book-pickup-saved-place"
+                      value={selectedPickupPlaceId}
+                      disabled={savedPlacesQuery.isLoading || savedPlacesQuery.isError}
+                      onChange={(e) => applySavedPlace("pickup", e.target.value)}
+                      className="h-9 w-full rounded border border-border bg-surface px-2.5 text-body-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <option value="">
+                        {savedPlacesQuery.isLoading
+                          ? "Loading saved places..."
+                          : validSavedPlaces.length === 0
+                            ? "No saved places (manual entry)"
+                            : "Choose a saved place (manual entry)"}
+                      </option>
+                      {validSavedPlaces.map((place) => (
+                        <option key={place.id} value={place.id}>
+                          {place.label} — {place.address}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
                       htmlFor="book-pickup-address"
                       className="text-label-sm text-foreground"
                     >
@@ -263,7 +358,9 @@ export function BookRidePage() {
                           ? "border-danger focus:ring-danger-container"
                           : "border-border focus:border-primary focus:ring-primary-container"
                       )}
-                      {...register("pickup_address")}
+                      {...register("pickup_address", {
+                        onChange: () => setSelectedPickupPlaceId(""),
+                      })}
                     />
                     {errors.pickup_address ? (
                       <p className="text-body-sm text-danger">
@@ -286,7 +383,10 @@ export function BookRidePage() {
                         step="any"
                         aria-invalid={errors.pickup_latitude ? "true" : undefined}
                         className="w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-mono-sm text-foreground focus:border-primary focus:outline-none"
-                        {...register("pickup_latitude", { valueAsNumber: true })}
+                        {...register("pickup_latitude", {
+                          valueAsNumber: true,
+                          onChange: () => setSelectedPickupPlaceId(""),
+                        })}
                       />
                       {errors.pickup_latitude ? (
                         <p className="text-body-sm text-danger">
@@ -311,6 +411,7 @@ export function BookRidePage() {
                         className="w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-mono-sm text-foreground focus:border-primary focus:outline-none"
                         {...register("pickup_longitude", {
                           valueAsNumber: true,
+                          onChange: () => setSelectedPickupPlaceId(""),
                         })}
                       />
                       {errors.pickup_longitude ? (
@@ -324,6 +425,55 @@ export function BookRidePage() {
 
                 {/* Drop-off */}
                 <div className="space-y-2 rounded border border-border bg-surface-subtle/50 p-3">
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="book-dropoff-saved-place"
+                      className="flex items-center gap-1.5 text-label-sm text-secondary-text"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                      <span>Saved destination place</span>
+                    </label>
+                    <select
+                      id="book-dropoff-saved-place"
+                      value={selectedDropoffPlaceId}
+                      disabled={savedPlacesQuery.isLoading || savedPlacesQuery.isError}
+                      onChange={(e) => applySavedPlace("dropoff", e.target.value)}
+                      className="h-9 w-full rounded border border-border bg-surface px-2.5 text-body-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <option value="">
+                        {savedPlacesQuery.isLoading
+                          ? "Loading saved places..."
+                          : validSavedPlaces.length === 0
+                            ? "No saved places (manual entry)"
+                            : "Choose a saved place (manual entry)"}
+                      </option>
+                      {validSavedPlaces.map((place) => (
+                        <option key={place.id} value={place.id}>
+                          {place.label} — {place.address}
+                        </option>
+                      ))}
+                    </select>
+                    {savedPlacesQuery.isError ? (
+                      <p
+                        aria-live="polite"
+                        className="text-body-sm text-secondary-text"
+                      >
+                        Saved places could not be loaded. You can still enter
+                        addresses manually or use presets.
+                      </p>
+                    ) : !savedPlacesQuery.isLoading && validSavedPlaces.length === 0 ? (
+                      <p className="text-body-sm text-secondary-text">
+                        No saved places yet.{" "}
+                        <Link
+                          to="/passenger/saved-places"
+                          className="text-primary underline"
+                        >
+                          Manage saved places
+                        </Link>
+                      </p>
+                    ) : null}
+                  </div>
+
                   <div className="flex flex-col gap-1">
                     <label
                       htmlFor="book-dropoff-address"
@@ -341,7 +491,9 @@ export function BookRidePage() {
                           ? "border-danger focus:ring-danger-container"
                           : "border-border focus:border-primary focus:ring-primary-container"
                       )}
-                      {...register("dropoff_address")}
+                      {...register("dropoff_address", {
+                        onChange: () => setSelectedDropoffPlaceId(""),
+                      })}
                     />
                     {errors.dropoff_address ? (
                       <p className="text-body-sm text-danger">
@@ -368,6 +520,7 @@ export function BookRidePage() {
                         className="w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-mono-sm text-foreground focus:border-primary focus:outline-none"
                         {...register("dropoff_latitude", {
                           valueAsNumber: true,
+                          onChange: () => setSelectedDropoffPlaceId(""),
                         })}
                       />
                       {errors.dropoff_latitude ? (
@@ -393,6 +546,7 @@ export function BookRidePage() {
                         className="w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-mono-sm text-foreground focus:border-primary focus:outline-none"
                         {...register("dropoff_longitude", {
                           valueAsNumber: true,
+                          onChange: () => setSelectedDropoffPlaceId(""),
                         })}
                       />
                       {errors.dropoff_longitude ? (
@@ -496,10 +650,12 @@ export function BookRidePage() {
             dropoffLat={dropoffLat}
             dropoffLng={dropoffLng}
             onSelectPickup={(lat, lng) => {
+              setSelectedPickupPlaceId("");
               setValue("pickup_latitude", lat, { shouldValidate: true });
               setValue("pickup_longitude", lng, { shouldValidate: true });
             }}
             onSelectDropoff={(lat, lng) => {
+              setSelectedDropoffPlaceId("");
               setValue("dropoff_latitude", lat, { shouldValidate: true });
               setValue("dropoff_longitude", lng, { shouldValidate: true });
             }}

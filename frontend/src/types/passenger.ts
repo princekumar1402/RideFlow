@@ -575,3 +575,50 @@ export type TripChatWsFrame =
   | {
       type: "pong";
     };
+
+
+export type SavedPlaceType = "home" | "work" | "custom";
+
+export interface SavedPlaceRead {
+  id: string;
+  user_id: string;
+  place_type: SavedPlaceType;
+  label: string;
+  address: string;
+  landmark: string | null;
+  latitude: number;
+  longitude: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavedPlacePage {
+  items: SavedPlaceRead[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SavedPlaceCreate {
+  place_type: SavedPlaceType;
+  label: string;
+  address: string;
+  landmark?: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+export interface SavedPlaceUpdate {
+  place_type?: SavedPlaceType;
+  label?: string;
+  address?: string;
+  landmark?: string | null;
+  latitude?: number;
+  longitude?: number;
+}
+
+export interface SavedPlaceListParams {
+  place_type?: SavedPlaceType;
+  limit?: number;
+  offset?: number;
+}

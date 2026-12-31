@@ -6,6 +6,7 @@ import {
   History,
   LayoutDashboard,
   LogOut,
+  MapPin,
   MapPinPlus,
   Menu,
   Navigation,
@@ -35,6 +36,9 @@ interface NavItemConfig {
 function getBreadcrumbLabel(pathname: string): string {
   if (pathname.startsWith("/passenger/profile")) {
     return "Profile";
+  }
+  if (pathname.startsWith("/passenger/saved-places")) {
+    return "Saved Places";
   }
   if (pathname.startsWith("/passenger/book")) {
     return "Book a Ride";
@@ -125,6 +129,7 @@ export function PassengerLayout() {
       badgeCount: unreadCount > 0 ? unreadCount : undefined,
     },
     { label: "Profile", to: "/passenger/profile", icon: User },
+    { label: "Saved Places", to: "/passenger/saved-places", icon: MapPin },
   ];
 
   const handleSignOut = async () => {
