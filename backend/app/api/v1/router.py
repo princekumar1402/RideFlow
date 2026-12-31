@@ -26,6 +26,7 @@ from app.modules.payments.router import (
     webhook_router as payment_webhooks_router,
 )
 from app.modules.rides.router import router as rides_router
+from app.modules.saved_places.router import router as saved_places_router
 from app.modules.tracking.router import router as tracking_router
 from app.modules.trips.router import router as trips_router
 from app.modules.users.router import router as users_router
@@ -39,6 +40,11 @@ api_router.include_router(health_router, prefix="/health", tags=["health"])
 # Authentication & User Identity (Milestone 4)
 api_router.include_router(auth_router, prefix="/auth", tags=["auth"])
 api_router.include_router(users_router, prefix="/users", tags=["users"])
+api_router.include_router(
+    saved_places_router,
+    prefix="/users/me/saved-places",
+    tags=["saved-places"],
+)
 
 # Drivers & Vehicles (Milestone 4 & Milestone 5)
 api_router.include_router(drivers_router, prefix="/drivers", tags=["drivers"])
