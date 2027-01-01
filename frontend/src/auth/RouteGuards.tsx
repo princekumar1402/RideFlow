@@ -38,6 +38,7 @@ export function resolvePostAuthDestination(
   if (
     pathname &&
     pathname !== "/login" &&
+    pathname !== "/driver/login" &&
     pathname !== "/register" &&
     pathname !== "/admin/login" &&
     isDestinationAllowedForRole(pathname, role)

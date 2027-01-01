@@ -7,7 +7,6 @@ import { AdminAccessDeniedError, useAuth } from "@/auth/AuthContext";
 import { resolvePostAuthDestination } from "@/auth/RouteGuards";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { PasswordInput } from "@/components/auth/PasswordInput";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   extractApiErrorMessage,
@@ -66,6 +65,7 @@ export function AdminLoginPage() {
 
   return (
     <AuthShell
+      variant="admin"
       badge="Admin"
       title="Operations Console Sign In"
       subtitle="Sign in with your RideFlow administrator account to manage drivers, vehicles, payouts, and reconciliation."
@@ -73,9 +73,12 @@ export function AdminLoginPage() {
       {routeNotice ? (
         <div
           role="status"
-          className="flex items-start gap-2.5 rounded border border-success/30 bg-success-container p-gutter-md text-body-sm text-success-on-container"
+          className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-800"
         >
-          <CheckCircle2 className="mt-0.5 h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+          <CheckCircle2
+            className="mt-0.5 h-[18px] w-[18px] shrink-0"
+            aria-hidden="true"
+          />
           <span>{routeNotice}</span>
         </div>
       ) : null}
@@ -83,19 +86,17 @@ export function AdminLoginPage() {
       {serverError ? (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded border border-danger/20 bg-danger-container p-gutter-md"
+          className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-red-800"
         >
           <ShieldAlert
-            className="mt-0.5 h-[18px] w-[18px] shrink-0 text-danger-on-container"
+            className="mt-0.5 h-[18px] w-[18px] shrink-0 text-red-600"
             aria-hidden="true"
           />
           <div className="flex flex-col gap-0.5">
-            <span className="text-label-sm text-danger-on-container">
+            <span className="text-xs font-bold uppercase tracking-wide text-red-700">
               Administrator access required
             </span>
-            <span className="text-body-sm text-danger-on-container">
-              {serverError}
-            </span>
+            <span className="text-sm">{serverError}</span>
           </div>
         </div>
       ) : null}
@@ -103,18 +104,18 @@ export function AdminLoginPage() {
       <form
         noValidate
         onSubmit={handleSubmit(onSubmit)}
-        className="flex flex-col gap-gutter-md"
+        className="flex flex-col gap-4"
       >
         <div className="flex flex-col gap-1.5">
           <label
             htmlFor="admin-login-email"
-            className="text-label-sm text-foreground"
+            className="text-xs font-semibold uppercase tracking-wide text-neutral-600"
           >
             Admin email address
           </label>
           <div className="relative flex items-center">
             <Mail
-              className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-secondary-text"
+              className="pointer-events-none absolute left-3.5 h-[18px] w-[18px] text-neutral-400"
               aria-hidden="true"
             />
             <input
@@ -124,26 +125,36 @@ export function AdminLoginPage() {
               placeholder="admin@rideflow.in"
               aria-invalid={errors.email ? "true" : undefined}
               className={cn(
-                "w-full rounded border bg-surface py-2.5 pl-9 pr-3 text-body-md text-foreground placeholder:text-secondary-text focus:outline-none focus:ring-2",
+                "h-11 w-full rounded-xl border bg-neutral-50 pl-10 pr-3.5 text-sm font-medium text-[#111827] placeholder:text-neutral-400 transition-colors focus:bg-white focus:outline-none focus:ring-2",
                 errors.email
-                  ? "border-danger focus:border-danger focus:ring-danger-container"
-                  : "border-border focus:border-primary focus:ring-primary-container"
+                  ? "border-red-500 focus:border-red-500 focus:ring-red-200"
+                  : "border-neutral-300 focus:border-[#111827] focus:ring-[#FACC15]"
               )}
               {...register("email")}
             />
           </div>
           {errors.email ? (
-            <p className="text-body-sm text-danger">{errors.email.message}</p>
+            <p className="text-xs font-medium text-red-600">
+              {errors.email.message}
+            </p>
           ) : null}
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="admin-login-password"
-            className="text-label-sm text-foreground"
-          >
-            Password
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="admin-login-password"
+              className="text-xs font-semibold uppercase tracking-wide text-neutral-600"
+            >
+              Password
+            </label>
+            <Link
+              to="/forgot-password"
+              className="text-xs font-semibold text-[#111827] underline-offset-4 hover:text-[#CA8A04] hover:underline"
+            >
+              Forgot password?
+            </Link>
+          </div>
           <PasswordInput
             id="admin-login-password"
             showLeadingIcon
@@ -153,47 +164,45 @@ export function AdminLoginPage() {
             {...register("password")}
           />
           {errors.password ? (
-            <p className="text-body-sm text-danger">
+            <p className="text-xs font-medium text-red-600">
               {errors.password.message}
             </p>
           ) : null}
         </div>
 
-        <Button
+        <button
           type="submit"
           disabled={isSubmitting}
-          className="mt-1 h-auto w-full py-2.5"
+          className="mt-1 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#111827] px-5 text-sm font-bold text-white shadow-sm transition-all duration-150 hover:bg-neutral-800 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <ShieldCheck className="h-[18px] w-[18px]" aria-hidden="true" />
+          <ShieldCheck
+            className="h-[18px] w-[18px] text-[#FACC15]"
+            aria-hidden="true"
+          />
           <span>
             {isSubmitting ? "Verifying admin role..." : "Sign In to Console"}
           </span>
-        </Button>
+        </button>
       </form>
 
-      <div className="flex items-center justify-between text-body-sm">
-        <Link
-          to="/forgot-password"
-          className="text-label-sm text-primary hover:text-primary-hover"
-        >
-          Forgot password?
-        </Link>
+      <div className="flex items-center justify-end text-xs">
         <Link
           to="/verify-email"
-          className="text-label-sm text-secondary-text hover:text-foreground"
+          className="font-medium text-neutral-600 underline-offset-4 hover:text-[#111827] hover:underline"
         >
           Verify email
         </Link>
       </div>
 
-      <footer className="flex items-center justify-between border-t border-border pt-gutter-sm text-body-sm">
+      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 pt-4 text-xs">
         <Link
           to="/login"
-          className="text-label-sm text-secondary-text hover:text-foreground"
+          className="font-semibold text-neutral-600 transition-colors hover:text-[#111827]"
         >
           &larr; Standard User Login
         </Link>
-        <span className="text-label-sm text-surface-on-subtle">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-neutral-100 px-2.5 py-1 font-semibold text-neutral-700">
+          <ShieldCheck className="h-3.5 w-3.5 text-[#111827]" aria-hidden="true" />
           Protected by JWT RBAC
         </span>
       </footer>

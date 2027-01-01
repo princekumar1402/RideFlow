@@ -16,7 +16,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
       <div className="relative flex items-center">
         {showLeadingIcon ? (
           <Lock
-            className="pointer-events-none absolute left-3 h-[18px] w-[18px] text-secondary-text"
+            className="pointer-events-none absolute left-3.5 h-[18px] w-[18px] text-neutral-400"
             aria-hidden="true"
           />
         ) : null}
@@ -25,11 +25,11 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           type={visible ? "text" : "password"}
           aria-invalid={error ? "true" : undefined}
           className={cn(
-            "w-full rounded border bg-surface py-2.5 pr-10 text-body-md text-foreground placeholder:text-secondary-text focus:outline-none focus:ring-2",
-            showLeadingIcon ? "pl-9" : "pl-3",
+            "h-11 w-full rounded-xl border bg-neutral-50 pr-11 text-sm font-medium text-[#111827] placeholder:text-neutral-400 transition-colors focus:bg-white focus:outline-none focus:ring-2",
+            showLeadingIcon ? "pl-10" : "pl-3.5",
             error
-              ? "border-danger focus:border-danger focus:ring-danger-container"
-              : "border-border focus:border-primary focus:ring-primary-container",
+              ? "border-red-500 focus:border-red-500 focus:ring-red-200"
+              : "border-neutral-300 focus:border-[#111827] focus:ring-[#FACC15]",
             className
           )}
           {...props}
@@ -39,7 +39,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           aria-label="Toggle password visibility"
           aria-pressed={visible}
           onClick={() => setVisible((prev) => !prev)}
-          className="absolute right-2.5 rounded p-1 text-secondary-text transition-colors duration-state hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className="absolute right-2.5 rounded-lg p-1.5 text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-[#111827] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111827]"
         >
           {visible ? (
             <EyeOff className="h-[18px] w-[18px]" aria-hidden="true" />
