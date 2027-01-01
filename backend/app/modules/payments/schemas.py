@@ -25,6 +25,8 @@ from app.modules.payments.models import (
     ReconciliationRunStatus,
     ReconciliationRunType,
     RefundStatus,
+    SettlementBatchItemStatus,
+    SettlementBatchStatus,
 )
 from app.modules.rides.models import RideType
 from app.modules.trips.models import TripStatus
@@ -674,3 +676,111 @@ class DriverEarningsAnalyticsRead(BaseModel):
     currently_online: bool
     active_session_started_at: datetime | None = None
     periods: list[DriverEarningsPeriodItem]
+
+
+class SettlementBatchCreateRequest(BaseModel):
+    """Admin request to create and execute a settlement batch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    payout_ids: list[uuid.UUID] | None = None
+    driver_profile_ids: list[uuid.UUID] | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+    notes: str | None = Field(default=None, max_length=500)
+
+    @field_validator("payout_ids")
+    @classmethod
+    def check_payout_ids(
+        cls, value: list[uuid.UUID] | None
+    ) -> list[uuid.UUID] | None:
+        if value is None:
+            return None
+        if len(value) == 0:
+            raise ValueError("payout_ids cannot be empty when provided.")
+        if len(set(value)) != len(value):
+            raise ValueError("payout_ids must not contain duplicates.")
+        return value
+
+    @field_validator("driver_profile_ids")
+    @classmethod
+    def check_driver_profile_ids(
+        cls, value: list[uuid.UUID] | None
+    ) -> list[uuid.UUID] | None:
+        if value is None:
+            return None
+        if len(value) == 0:
+            raise ValueError("driver_profile_ids cannot be empty when provided.")
+        if len(set(value)) != len(value):
+            raise ValueError("driver_profile_ids must not contain duplicates.")
+        return value
+
+    @field_validator("notes")
+    @classmethod
+    def clean_notes(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class SettlementBatchItemRead(BaseModel):
+    """Serialized item inside a settlement batch."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    batch_id: uuid.UUID
+    payout_id: uuid.UUID
+    driver_profile_id: uuid.UUID
+    amount_paise: int
+    item_status: SettlementBatchItemStatus
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SettlementBatchRead(BaseModel):
+    """Serialized settlement batch summary."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    batch_reference: str
+    idempotency_key: str
+    provider: PayoutProvider
+    status: SettlementBatchStatus
+    total_payouts_count: int
+    succeeded_count: int
+    failed_count: int
+    total_amount_paise: int
+    currency: str
+    created_by_user_id: uuid.UUID
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    notes: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SettlementBatchDetailRead(SettlementBatchRead):
+    """Serialized settlement batch with all constituent items."""
+
+    items: list[SettlementBatchItemRead]
+
+
+class DriverRideEarningRead(BaseModel):
+    """Read-only ride-wise driver earning projection."""
+
+    trip_id: uuid.UUID
+    completed_at: datetime
+    currency: str
+    gross_fare_paise: int
+    platform_fee_paise: int
+    commission_bps: int | None = None
+    commission_paise: int | None = None
+    original_net_earning_paise: int
+    adjustments_paise: int
+    net_driver_earning_paise: int
+    payment_method: PaymentMethod | None = None
+    payment_status: PaymentStatus | None = None
+    has_adjustments: bool

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { ManualPayoutBatchRead } from "@/api/admin/payouts";
+import { AdminSettlementBatchesPanel } from "@/components/admin/AdminSettlementBatchesPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,7 +31,7 @@ import type { PayoutProvider } from "@/types/driver";
 
 const PAGE_SIZE = 20;
 
-type PayoutViewTab = "pending" | "all";
+type PayoutViewTab = "pending" | "all" | "settlements";
 
 type PendingPayoutAction =
   | { type: "approve"; payout: AdminPayoutRead }
@@ -327,6 +328,14 @@ export function AdminPayoutsPage() {
           <Button
             type="button"
             size="sm"
+            variant={viewTab === "settlements" ? "default" : "secondary"}
+            onClick={() => setViewTab("settlements")}
+          >
+            Settlement Batches
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             disabled={isMutating}
             onClick={() => {
               setConfirmBatchOpen(true);
@@ -339,6 +348,10 @@ export function AdminPayoutsPage() {
         </div>
       </div>
 
+      {viewTab === "settlements" ? (
+        <AdminSettlementBatchesPanel />
+      ) : (
+        <>
       <div
         role="note"
         className="flex items-start gap-2.5 rounded border border-border bg-surface-subtle px-4 py-3 text-body-sm text-foreground"
@@ -903,6 +916,8 @@ export function AdminPayoutsPage() {
           </CardContent>
         </Card>
       ) : null}
+        </>
+      )}
     </div>
   );
 }

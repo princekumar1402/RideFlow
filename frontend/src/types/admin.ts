@@ -708,3 +708,60 @@ export interface AdminAnalyticsSummaryResponse {
     open_discrepancies: number;
   };
 }
+
+
+export type SettlementBatchStatus =
+  | "created"
+  | "processing"
+  | "completed"
+  | "partially_failed"
+  | "failed";
+
+export type SettlementBatchItemStatus =
+  | "pending"
+  | "processing"
+  | "paid"
+  | "failed"
+  | "skipped";
+
+export interface SettlementBatchCreateRequest {
+  payout_ids?: string[];
+  driver_profile_ids?: string[];
+  limit?: number;
+  notes?: string;
+}
+
+export interface SettlementBatchItemRead {
+  id: string;
+  batch_id: string;
+  payout_id: string;
+  driver_profile_id: string;
+  amount_paise: number;
+  item_status: SettlementBatchItemStatus;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SettlementBatchRead {
+  id: string;
+  batch_reference: string;
+  idempotency_key: string;
+  provider: "fake" | "bank_transfer";
+  status: SettlementBatchStatus;
+  total_payouts_count: number;
+  succeeded_count: number;
+  failed_count: number;
+  total_amount_paise: number;
+  currency: string;
+  created_by_user_id: string;
+  started_at: string | null;
+  completed_at: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SettlementBatchDetailRead extends SettlementBatchRead {
+  items: SettlementBatchItemRead[];
+}

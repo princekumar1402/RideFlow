@@ -63,3 +63,7 @@ export {
   useUploadVehicleDocumentMutation,
   useVehicleDocumentsQuery,
 } from "@/hooks/driver/useDriverDocuments";
+export {
+  useDriverEarningsAnalyticsQuery,
+  useDriverRideEarningsQuery,
+} from "@/hooks/driver/useDriverEarnings";
