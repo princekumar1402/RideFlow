@@ -1,15 +1,23 @@
 import { Suspense, lazy, type ComponentType } from "react";
-import { createBrowserRouter, type RouteObject } from "react-router-dom";
+import {
+  Navigate,
+  createBrowserRouter,
+  type RouteObject,
+} from "react-router-dom";
+import { useAuth } from "@/auth/AuthContext";
 import {
   ProtectedRoute,
   PublicOnlyRoute,
   RoleHomeRedirect,
+  SessionLoadingScreen,
+  getRoleHomePath,
 } from "@/auth/RouteGuards";
 import { RootLayout } from "@/layouts/RootLayout";
 import { AdminLayout } from "@/layouts/AdminLayout";
 import { DriverLayout } from "@/layouts/DriverLayout";
 import { PassengerLayout } from "@/layouts/PassengerLayout";
 import { HealthPage } from "@/pages/HealthPage";
+import { LandingPage } from "@/pages/LandingPage";
 import {
   AdminLoginPage,
   ForgotPasswordPage,
@@ -154,10 +162,24 @@ const AdminNotFoundPage = lazy(() =>
   })),
 );
 
+function LandingEntryRoute() {
+  const { status, user } = useAuth();
+
+  if (status === "loading") {
+    return <SessionLoadingScreen />;
+  }
+
+  if (status === "authenticated" && user) {
+    return <Navigate to={getRoleHomePath(user.role)} replace />;
+  }
+
+  return <LandingPage />;
+}
+
 export const appRoutes: RouteObject[] = [
   {
     path: "/",
-    element: <RoleHomeRedirect />,
+    element: <LandingEntryRoute />,
   },
   {
     element: <PublicOnlyRoute />,
