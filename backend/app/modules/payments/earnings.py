@@ -17,16 +17,20 @@ Implements:
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 import logging
 from typing import Any
 import uuid
 
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.modules.drivers.repository import DriverRepository
+from app.modules.drivers.sessions import ist_day_window_utc
+from app.modules.fares.models import TripFare
 from app.modules.fares.repository import FareRepository
 from app.modules.payments.models import (
     DriverBalance,
@@ -45,6 +49,7 @@ from app.modules.payments.schemas import (
     AdminLedgerAdjustmentRequest,
     DriverEarningsSummaryRead,
     DriverLedgerEntryRead,
+    DriverRideEarningRead,
 )
 from app.modules.payments.service import (
     PaymentNotFoundError,
@@ -52,7 +57,7 @@ from app.modules.payments.service import (
     PaymentValidationError,
     UnauthorizedPaymentAccessError,
 )
-from app.modules.trips.models import TripStatus
+from app.modules.trips.models import Trip, TripStatus
 from app.modules.trips.repository import TripRepository
 from app.modules.users.models import User, UserRole
 from app.schemas.pagination import PaginatedResponse
@@ -654,4 +659,226 @@ class EarningsService:
             materialized=materialized,
             computed=computed,
             diffs=diffs,
+        )
+
+    async def list_driver_ride_earnings(
+        self,
+        *,
+        current_user: User,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> PaginatedResponse[DriverRideEarningRead]:
+        """
+        Return paginated read-only ride-wise driver earnings derived from
+        authoritative `TripFare`, `Payment`, and `DriverLedgerEntry` records.
+        """
+        if current_user.role != UserRole.DRIVER:
+            raise UnauthorizedPaymentAccessError(
+                "Driver role required to access ride-wise earnings."
+            )
+        driver_profile = await self.driver_repo.get_by_user_id(current_user.id)
+        if driver_profile is None:
+            raise PaymentNotFoundError("Driver profile not found.")
+
+        if date_from is not None and date_to is not None and date_from > date_to:
+            raise PaymentValidationError("date_from must be <= date_to.")
+
+        bounded_limit = max(1, min(limit, 100))
+        bounded_offset = max(0, offset)
+
+        filters = [
+            Trip.driver_profile_id == driver_profile.id,
+            Trip.status == TripStatus.COMPLETED,
+            Trip.completed_at.isnot(None),
+        ]
+        if date_from is not None:
+            start_utc, _ = ist_day_window_utc(date_from, date_from)
+            filters.append(Trip.completed_at >= start_utc)
+        if date_to is not None:
+            _, end_utc = ist_day_window_utc(date_to, date_to)
+            filters.append(Trip.completed_at < end_utc)
+
+        total = int(
+            (
+                await self.session.execute(
+                    select(func.count(Trip.id)).where(*filters)
+                )
+            ).scalar_one()
+        )
+        trips = list(
+            (
+                await self.session.execute(
+                    select(Trip)
+                    .where(*filters)
+                    .order_by(Trip.completed_at.desc(), Trip.id.desc())
+                    .limit(bounded_limit)
+                    .offset(bounded_offset)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not trips:
+            return PaginatedResponse[DriverRideEarningRead](
+                items=[],
+                total=total,
+                limit=bounded_limit,
+                offset=bounded_offset,
+            )
+
+        trip_ids = [t.id for t in trips]
+        fares = {
+            f.trip_id: f
+            for f in (
+                await self.session.execute(
+                    select(TripFare).where(TripFare.trip_id.in_(trip_ids))
+                )
+            )
+            .scalars()
+            .all()
+        }
+        _PAYMENT_STATUS_PRIORITY = {
+            PaymentStatus.CAPTURED: 5,
+            PaymentStatus.PARTIALLY_REFUNDED: 4,
+            PaymentStatus.REFUNDED: 3,
+            PaymentStatus.AUTHORIZED: 2,
+            PaymentStatus.PENDING: 1,
+            PaymentStatus.FAILED: 0,
+            PaymentStatus.CANCELLED: 0,
+        }
+        payment_rows = list(
+            (
+                await self.session.execute(
+                    select(Payment)
+                    .where(Payment.trip_id.in_(trip_ids))
+                    .order_by(Payment.created_at.desc(), Payment.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        payments: dict[uuid.UUID, Payment] = {}
+        for pay_row in payment_rows:
+            existing_pay = payments.get(pay_row.trip_id)
+            if existing_pay is None:
+                payments[pay_row.trip_id] = pay_row
+                continue
+            cur_rank = (
+                _PAYMENT_STATUS_PRIORITY.get(pay_row.status, 0),
+                pay_row.created_at,
+                str(pay_row.id),
+            )
+            prev_rank = (
+                _PAYMENT_STATUS_PRIORITY.get(existing_pay.status, 0),
+                existing_pay.created_at,
+                str(existing_pay.id),
+            )
+            if cur_rank > prev_rank:
+                payments[pay_row.trip_id] = pay_row
+        ledger_rows = list(
+            (
+                await self.session.execute(
+                    select(DriverLedgerEntry)
+                    .where(
+                        DriverLedgerEntry.driver_profile_id == driver_profile.id,
+                        DriverLedgerEntry.trip_id.in_(trip_ids),
+                    )
+                    .order_by(DriverLedgerEntry.created_at.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        entries_by_trip: dict[uuid.UUID, list[DriverLedgerEntry]] = {}
+        for entry in ledger_rows:
+            if entry.trip_id is not None:
+                entries_by_trip.setdefault(entry.trip_id, []).append(entry)
+
+        _ORIGINAL_TYPES = frozenset(
+            {LedgerEntryType.TRIP_EARNING_CREDIT, LedgerEntryType.CASH_COMMISSION_DEBIT}
+        )
+        _ADJUSTMENT_TYPES = frozenset(
+            {
+                LedgerEntryType.REFUND_REVERSAL_DEBIT,
+                LedgerEntryType.CASH_REFUND_CREDIT,
+                LedgerEntryType.CANCELLATION_SHARE_CREDIT,
+                LedgerEntryType.ADMIN_ADJUSTMENT,
+            }
+        )
+
+        items: list[DriverRideEarningRead] = []
+        for trip in trips:
+            fare = fares.get(trip.id)
+            payment = payments.get(trip.id)
+            trip_entries = entries_by_trip.get(trip.id, [])
+
+            orig_entry = next(
+                (e for e in trip_entries if e.entry_type in _ORIGINAL_TYPES),
+                None,
+            )
+            adj_entries = [
+                e for e in trip_entries if e.entry_type in _ADJUSTMENT_TYPES
+            ]
+
+            snapshot = (
+                orig_entry.calculation_snapshot
+                if orig_entry and isinstance(orig_entry.calculation_snapshot, dict)
+                else {}
+            )
+
+            gross_fare = (
+                fare.total_amount_paise
+                if fare is not None
+                else int(snapshot.get("gross_fare_paise", 0))
+            )
+            platform_fee = (
+                fare.platform_fee_paise
+                if fare is not None
+                else int(snapshot.get("platform_fee_paise", 0))
+            )
+            commission_bps = (
+                int(snapshot["commission_bps"])
+                if "commission_bps" in snapshot
+                else None
+            )
+            commission_paise = (
+                int(snapshot["commission_paise"])
+                if "commission_paise" in snapshot
+                else None
+            )
+            original_net = orig_entry.amount_paise if orig_entry is not None else 0
+            adjustments = sum(e.amount_paise for e in adj_entries)
+            currency = (
+                fare.currency
+                if fare is not None
+                else (orig_entry.currency if orig_entry is not None else settings.PAYOUT_CURRENCY)
+            )
+
+            assert trip.completed_at is not None
+            items.append(
+                DriverRideEarningRead(
+                    trip_id=trip.id,
+                    completed_at=trip.completed_at,
+                    currency=currency,
+                    gross_fare_paise=gross_fare,
+                    platform_fee_paise=platform_fee,
+                    commission_bps=commission_bps,
+                    commission_paise=commission_paise,
+                    original_net_earning_paise=original_net,
+                    adjustments_paise=adjustments,
+                    net_driver_earning_paise=original_net + adjustments,
+                    payment_method=payment.method if payment is not None else None,
+                    payment_status=payment.status if payment is not None else None,
+                    has_adjustments=len(adj_entries) > 0,
+                )
+            )
+
+        return PaginatedResponse[DriverRideEarningRead](
+            items=items,
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
         )

@@ -372,3 +372,52 @@ export interface VehicleUpdate {
   seating_capacity?: number;
   vin?: string | null;
 }
+
+
+export type EarningsAnalyticsGranularity = "daily" | "weekly" | "monthly";
+
+export interface DriverEarningsPeriodItem {
+  period_start: string;
+  period_end: string;
+  total_earnings_paise: number;
+  gross_credits_paise: number;
+  deductions_and_reversals_paise: number;
+  completed_trips: number;
+  online_seconds: number;
+  online_hours: number;
+  earnings_per_online_hour_paise: number | null;
+}
+
+export interface DriverEarningsAnalyticsRead {
+  timezone: string;
+  currency: string;
+  granularity: EarningsAnalyticsGranularity;
+  date_from: string;
+  date_to: string;
+  total_earnings_paise: number;
+  gross_credits_paise: number;
+  deductions_and_reversals_paise: number;
+  total_completed_trips: number;
+  total_online_seconds: number;
+  total_online_hours: number;
+  earnings_per_online_hour_paise: number | null;
+  currently_online: boolean;
+  active_session_started_at: string | null;
+  periods: DriverEarningsPeriodItem[];
+}
+
+export interface DriverRideEarningRead {
+  trip_id: string;
+  completed_at: string;
+  currency: string;
+  gross_fare_paise: number;
+  platform_fee_paise: number;
+  commission_bps: number | null;
+  commission_paise: number | null;
+  original_net_earning_paise: number;
+  adjustments_paise: number;
+  net_driver_earning_paise: number;
+  payment_method: "online_gateway" | "cash" | null;
+  payment_status: string | null;
+  has_adjustments: boolean;
+}

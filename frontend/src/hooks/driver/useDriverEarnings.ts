@@ -9,10 +9,13 @@ import {
   listDriverEarningsLedger,
   listDriverPayoutMethods,
   listDriverPayouts,
+  listDriverRideEarnings,
+  getDriverEarningsAnalytics,
   requestDriverPayout,
   setPrimaryDriverPayoutMethod,
 } from "@/api/driver/earnings";
 import type {
+  EarningsAnalyticsGranularity,
   PayoutCancelRequest,
   PayoutCreateRequest,
   PayoutMethodCreateRequest,
@@ -21,6 +24,17 @@ import type {
 export const driverEarningsQueryKeys = {
   all: ["driver", "earnings"] as const,
   summary: () => ["driver", "earnings", "summary"] as const,
+  analytics: (params?: {
+    granularity?: EarningsAnalyticsGranularity;
+    date_from?: string;
+    date_to?: string;
+  }) => ["driver", "earnings", "analytics", params ?? "default"] as const,
+  rideEarnings: (params?: {
+    date_from?: string;
+    date_to?: string;
+    limit?: number;
+    offset?: number;
+  }) => ["driver", "earnings", "trips", params ?? "default"] as const,
   ledger: (params?: { limit?: number; offset?: number }) =>
     ["driver", "earnings", "ledger", params ?? "default"] as const,
   payoutMethods: () => ["driver", "payout-methods"] as const,
@@ -56,6 +70,39 @@ export function useDriverEarningsLedgerQuery(
   return useQuery({
     queryKey: driverEarningsQueryKeys.ledger(params),
     queryFn: () => listDriverEarningsLedger(params),
+    enabled,
+    retry: shouldRetryFinancialQuery,
+  });
+}
+
+export function useDriverEarningsAnalyticsQuery(
+  params?: {
+    granularity?: EarningsAnalyticsGranularity;
+    date_from?: string;
+    date_to?: string;
+  },
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: driverEarningsQueryKeys.analytics(params),
+    queryFn: () => getDriverEarningsAnalytics(params),
+    enabled,
+    retry: shouldRetryFinancialQuery,
+  });
+}
+
+export function useDriverRideEarningsQuery(
+  params?: {
+    date_from?: string;
+    date_to?: string;
+    limit?: number;
+    offset?: number;
+  },
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: driverEarningsQueryKeys.rideEarnings(params),
+    queryFn: () => listDriverRideEarnings(params),
     enabled,
     retry: shouldRetryFinancialQuery,
   });

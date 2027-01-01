@@ -10,7 +10,7 @@ Exposes (mounted under `/api/v1/trips`):
 - GET  /api/v1/trips/{trip_id}/cancellation-charge : Retrieve cancellation charge
 """
 
-from datetime import datetime
+from datetime import date, datetime
 import uuid
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
@@ -40,8 +40,10 @@ from app.modules.payments.models import (
     ReconciliationRunStatus,
     ReconciliationRunType,
     RefundStatus,
+    SettlementBatchStatus,
 )
 from app.modules.payments.payouts import PayoutLeaseError, PayoutService
+from app.modules.payments.settlements import SettlementService
 from app.modules.payments.reconcile import (
     PayoutReconciliationService,
     ReconciliationLeaseError,
@@ -66,6 +68,7 @@ from app.modules.payments.schemas import (
     DriverLedgerEntryRead,
     DriverPayoutMethodRead,
     DriverPayoutRead,
+    DriverRideEarningRead,
     FinancialAuditLogRead,
     FinancialDiscrepancyDetailRead,
     FinancialDiscrepancyRead,
@@ -89,6 +92,9 @@ from app.modules.payments.schemas import (
     RefundCreateRequest,
     RefundRead,
     RefundReconcileResultRead,
+    SettlementBatchCreateRequest,
+    SettlementBatchDetailRead,
+    SettlementBatchRead,
     WebhookAckResponse,
 )
 from app.modules.payments.service import (
@@ -120,8 +126,13 @@ driver_earnings_router = APIRouter()
 def get_earnings_service(
     session: AsyncSession = Depends(get_db_session),
 ) -> EarningsService:
-    """Provide an EarningsService bound to the request's AsyncSession."""
     return EarningsService(session)
+
+
+def get_settlement_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> SettlementService:
+    return SettlementService(session)
 
 
 def get_payout_service(
@@ -1814,6 +1825,161 @@ async def admin_list_driver_ledger(
             driver_profile_id=driver_profile_id,
             limit=limit,
             offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@driver_earnings_router.get(
+    "/me/earnings/trips",
+    response_model=PaginatedResponse[DriverRideEarningRead],
+    status_code=status.HTTP_200_OK,
+    summary="Driver-only paginated ride-wise earnings breakdown",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Driver role required"},
+        404: {"description": "Driver profile not found"},
+        422: {"description": "Invalid date range"},
+    },
+)
+async def driver_list_ride_earnings(
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    limit: LimitParam = 20,
+    offset: OffsetParam = 0,
+    driver_user: User = Depends(require_driver),
+    earnings_service: EarningsService = Depends(get_earnings_service),
+) -> PaginatedResponse[DriverRideEarningRead]:
+    try:
+        return await earnings_service.list_driver_ride_earnings(
+            current_user=driver_user,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.post(
+    "/settlements/batches",
+    response_model=SettlementBatchDetailRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Admin-only creation and execution of a persisted settlement batch",
+    responses={
+        200: {"description": "Idempotent replay of existing settlement batch"},
+        201: {"description": "Settlement batch created and processed"},
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Explicit payout ID not found"},
+        409: {"description": "Idempotency conflict or ineligible payout state"},
+        422: {"description": "No eligible drivers/payouts or invalid payload"},
+    },
+)
+async def admin_create_settlement_batch(
+    response: Response,
+    payload: SettlementBatchCreateRequest | None = Body(default=None),
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    admin_user: User = Depends(require_admin),
+    settlement_service: SettlementService = Depends(get_settlement_service),
+) -> SettlementBatchDetailRead:
+    try:
+        batch, created = await settlement_service.create_and_process_batch(
+            current_user=admin_user,
+            idempotency_key=idempotency_key,
+            payload=payload or SettlementBatchCreateRequest(),
+        )
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        return batch
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/settlements/batches",
+    response_model=PaginatedResponse[SettlementBatchRead],
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only paginated listing of settlement batches",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        422: {"description": "Invalid date range"},
+    },
+)
+async def admin_list_settlement_batches(
+    batch_status: SettlementBatchStatus | None = Query(default=None, alias="status"),
+    provider: PayoutProvider | None = Query(default=None),
+    created_from: datetime | None = Query(default=None),
+    created_to: datetime | None = Query(default=None),
+    limit: LimitParam = 20,
+    offset: OffsetParam = 0,
+    admin_user: User = Depends(require_admin),
+    settlement_service: SettlementService = Depends(get_settlement_service),
+) -> PaginatedResponse[SettlementBatchRead]:
+    try:
+        return await settlement_service.list_batches(
+            current_user=admin_user,
+            status=batch_status,
+            provider=provider,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.get(
+    "/settlements/batches/{batch_id}",
+    response_model=SettlementBatchDetailRead,
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only detail retrieval of a settlement batch and its items",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Settlement batch not found"},
+    },
+)
+async def admin_get_settlement_batch(
+    batch_id: uuid.UUID,
+    admin_user: User = Depends(require_admin),
+    settlement_service: SettlementService = Depends(get_settlement_service),
+) -> SettlementBatchDetailRead:
+    try:
+        return await settlement_service.get_batch(
+            current_user=admin_user,
+            batch_id=batch_id,
+        )
+    except PaymentError as exc:
+        _raise_payment_http_error(exc)
+
+
+@admin_payment_router.post(
+    "/settlements/batches/{batch_id}/retry-failed",
+    response_model=SettlementBatchDetailRead,
+    status_code=status.HTTP_200_OK,
+    summary="Admin-only retry of failed items in a settlement batch",
+    responses={
+        401: {"description": "Missing or invalid access token"},
+        403: {"description": "Admin role required"},
+        404: {"description": "Settlement batch not found"},
+        409: {"description": "No failed items to retry or provider conflict"},
+    },
+)
+async def admin_retry_settlement_batch(
+    batch_id: uuid.UUID,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    admin_user: User = Depends(require_admin),
+    settlement_service: SettlementService = Depends(get_settlement_service),
+) -> SettlementBatchDetailRead:
+    try:
+        return await settlement_service.retry_failed_items(
+            current_user=admin_user,
+            batch_id=batch_id,
+            idempotency_key=idempotency_key,
         )
     except PaymentError as exc:
         _raise_payment_http_error(exc)

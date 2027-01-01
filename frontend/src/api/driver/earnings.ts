@@ -108,3 +108,27 @@ export async function cancelDriverPayout(
   );
   return response.data;
 }
+
+
+export async function getDriverEarningsAnalytics(params?: {
+  granularity?: import("@/types/driver").EarningsAnalyticsGranularity;
+  date_from?: string;
+  date_to?: string;
+}): Promise<import("@/types/driver").DriverEarningsAnalyticsRead> {
+  const response = await apiClient.get<
+    import("@/types/driver").DriverEarningsAnalyticsRead
+  >("/drivers/me/earnings/analytics", { params });
+  return response.data;
+}
+
+export async function listDriverRideEarnings(params?: {
+  date_from?: string;
+  date_to?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<PaginatedResponse<import("@/types/driver").DriverRideEarningRead>> {
+  const response = await apiClient.get<
+    PaginatedResponse<import("@/types/driver").DriverRideEarningRead>
+  >("/drivers/me/earnings/trips", { params });
+  return response.data;
+}

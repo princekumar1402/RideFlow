@@ -1577,6 +1577,190 @@ class DriverLedgerEntry(Base, UUIDPrimaryKeyMixin):
     )
 
 
+class SettlementBatchStatus(str, enum.Enum):
+    """Lifecycle states for a persisted admin settlement batch."""
+
+    CREATED = "created"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    PARTIALLY_FAILED = "partially_failed"
+    FAILED = "failed"
+
+
+class SettlementBatchItemStatus(str, enum.Enum):
+    """Lifecycle states for an individual payout item within a settlement batch."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    PAID = "paid"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class SettlementBatch(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Persisted admin-triggered settlement batch (`settlement_batches`)."""
+
+    __tablename__ = "settlement_batches"
+
+    batch_reference: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        unique=True,
+    )
+    provider: Mapped[PayoutProvider] = mapped_column(
+        Enum(
+            PayoutProvider,
+            name="payout_provider",
+            create_type=False,
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+    )
+    status: Mapped[SettlementBatchStatus] = mapped_column(
+        Enum(
+            SettlementBatchStatus,
+            name="settlement_batch_status",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        default=SettlementBatchStatus.CREATED,
+        server_default=text("'created'"),
+        index=True,
+    )
+    total_payouts_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    succeeded_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    failed_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    total_amount_paise: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    currency: Mapped[str] = mapped_column(
+        String(3),
+        nullable=False,
+        default="INR",
+        server_default=text("'INR'"),
+    )
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    notes: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+
+    items: Mapped[list["SettlementBatchItem"]] = relationship(
+        "SettlementBatchItem",
+        back_populates="batch",
+        cascade="all, delete-orphan",
+        order_by="SettlementBatchItem.created_at.asc()",
+    )
+
+    __table_args__ = (
+        CheckConstraint("char_length(currency) = 3", name="currency_len"),
+        CheckConstraint("total_payouts_count >= 0", name="total_payouts_non_negative"),
+        CheckConstraint("succeeded_count >= 0", name="succeeded_non_negative"),
+        CheckConstraint("failed_count >= 0", name="failed_non_negative"),
+        CheckConstraint("total_amount_paise >= 0", name="total_amount_non_negative"),
+        Index(
+            "ix_settlement_batches_status_created_at",
+            "status",
+            "created_at",
+        ),
+    )
+
+
+class SettlementBatchItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Individual driver payout membership within a `SettlementBatch`."""
+
+    __tablename__ = "settlement_batch_items"
+
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("settlement_batches.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    payout_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("driver_payouts.id", ondelete="RESTRICT"),
+        nullable=False,
+        unique=True,
+    )
+    driver_profile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("driver_profiles.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    amount_paise: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+    item_status: Mapped[SettlementBatchItemStatus] = mapped_column(
+        Enum(
+            SettlementBatchItemStatus,
+            name="settlement_batch_item_status",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        default=SettlementBatchItemStatus.PENDING,
+        server_default=text("'pending'"),
+        index=True,
+    )
+    error_message: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+
+    batch: Mapped[SettlementBatch] = relationship(
+        "SettlementBatch",
+        back_populates="items",
+    )
+
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="amount_positive"),
+        Index(
+            "ix_settlement_batch_items_batch_status",
+            "batch_id",
+            "item_status",
+        ),
+    )
+
+
 class ReconciliationRunType(str, enum.Enum):
     """Trigger source for a cross-system financial reconciliation sweep."""
 
