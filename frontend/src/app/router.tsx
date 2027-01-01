@@ -186,7 +186,11 @@ export const appRoutes: RouteObject[] = [
     children: [
       {
         path: "/login",
-        element: <LoginPage />,
+        element: <LoginPage audience="passenger" />,
+      },
+      {
+        path: "/driver/login",
+        element: <LoginPage audience="driver" />,
       },
       {
         path: "/register",
