@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertCircle, ArrowLeft, Car, MapPin, Users } from "lucide-react";
 import { useForm } from "react-hook-form";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { CoordinatePickerMap } from "@/components/passenger/CoordinatePickerMap";
 import { FareQuoteCard } from "@/components/passenger/FareQuoteCard";
@@ -45,6 +45,7 @@ export function BookRidePage() {
   const { user: authUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const presetFromNav = (
     location.state as { destinationPreset?: LocationPreset } | null | undefined
   )?.destinationPreset;
@@ -57,8 +58,43 @@ export function BookRidePage() {
   const createRideMutation = useCreateRideMutation();
   const submittingRef = useRef(false);
 
-  const defaultPickup = BENGALURU_LOCATION_PRESETS[0];
-  const defaultDropoff = presetFromNav ?? BENGALURU_LOCATION_PRESETS[1];
+  const pickupParam = searchParams.get("pickup")?.trim() || "";
+  const dropoffParam = searchParams.get("dropoff")?.trim() || "";
+  const pickupIdParam = searchParams.get("pickupId")?.trim() || "";
+  const dropoffIdParam = searchParams.get("dropoffId")?.trim() || "";
+  const rideTypeParam = searchParams.get("rideType")?.trim() || "";
+
+  const matchedPickupPreset =
+    (pickupIdParam
+      ? BENGALURU_LOCATION_PRESETS.find((preset) => preset.id === pickupIdParam)
+      : undefined) ??
+    (pickupParam
+      ? BENGALURU_LOCATION_PRESETS.find(
+          (preset) =>
+            preset.address.toLowerCase() === pickupParam.toLowerCase() ||
+            preset.label.toLowerCase() === pickupParam.toLowerCase()
+        )
+      : undefined);
+
+  const matchedDropoffPreset =
+    (dropoffIdParam
+      ? BENGALURU_LOCATION_PRESETS.find((preset) => preset.id === dropoffIdParam)
+      : undefined) ??
+    (dropoffParam
+      ? BENGALURU_LOCATION_PRESETS.find(
+          (preset) =>
+            preset.address.toLowerCase() === dropoffParam.toLowerCase() ||
+            preset.label.toLowerCase() === dropoffParam.toLowerCase()
+        )
+      : undefined);
+
+  const defaultPickup = matchedPickupPreset ?? BENGALURU_LOCATION_PRESETS[0];
+  const defaultDropoff =
+    matchedDropoffPreset ?? presetFromNav ?? BENGALURU_LOCATION_PRESETS[1];
+  const initialRideType: RideType =
+    rideTypeParam === "premium" || rideTypeParam === "xl"
+      ? rideTypeParam
+      : "standard";
 
   const [selectedPickupPlaceId, setSelectedPickupPlaceId] = useState("");
   const [selectedDropoffPlaceId, setSelectedDropoffPlaceId] = useState("");
@@ -77,13 +113,13 @@ export function BookRidePage() {
   } = useForm<RideBookingFormValues>({
     resolver: zodResolver(rideBookingFormSchema),
     defaultValues: {
-      pickup_address: defaultPickup.address,
+      pickup_address: pickupParam || defaultPickup.address,
       pickup_latitude: defaultPickup.latitude,
       pickup_longitude: defaultPickup.longitude,
-      dropoff_address: defaultDropoff.address,
+      dropoff_address: dropoffParam || defaultDropoff.address,
       dropoff_latitude: defaultDropoff.latitude,
       dropoff_longitude: defaultDropoff.longitude,
-      ride_type: "standard",
+      ride_type: initialRideType,
       passenger_count: 1,
     },
   });

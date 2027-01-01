@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertCircle, CarFront, Mail, User } from "lucide-react";
 import { useForm } from "react-hook-form";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { getRoleHomePath } from "@/auth/RouteGuards";
 import { AuthShell } from "@/components/auth/AuthShell";
@@ -27,7 +27,10 @@ export function RegisterPage() {
     dismissProfileBootstrapPending,
   } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [serverError, setServerError] = useState<string | null>(null);
+  const initialRole: RegistrableRole =
+    searchParams.get("role") === "driver" ? "driver" : "passenger";
 
   const {
     register,
@@ -38,7 +41,7 @@ export function RegisterPage() {
   } = useForm<RegisterFormValues>({
     resolver: zodResolver(registerSchema),
     defaultValues: {
-      role: "passenger",
+      role: initialRole,
       full_name: "",
       phone_number: "",
       email: "",
